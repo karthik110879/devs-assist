@@ -7,11 +7,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
+from app.connectors.neo4j import Neo4jConnector
 from app.connectors.postgres import PostgresConnector
 from app.connectors.registry import build_registry
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
+from app.engine.graph.schema import ensure_schema as ensure_graph_schema
 from app.engine.store.schema import ensure_schema
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await ensure_schema(postgres.pool)
         except Exception:
             logger.exception("Failed to apply Postgres schema")
+    neo4j = cast(Neo4jConnector, registry.get("neo4j"))
+    if neo4j.driver is not None:
+        try:
+            await ensure_graph_schema(
+                neo4j.driver,
+                neo4j.database,
+                settings.embedding_dimensions,
+            )
+        except Exception:
+            logger.exception("Failed to apply Neo4j schema")
     try:
         yield
     finally:
