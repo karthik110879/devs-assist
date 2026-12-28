@@ -24,10 +24,11 @@ Already in place:
 - Ticket I3 ingest HTTP routes in `app/modules/ingest/`
 - Ticket I4 background clone into `data/workspaces/` with commit SHA stored on the repo row
 - Ticket I5 file walk and noise filter, with kept Rails, Angular, React, and Python source written to `repo_files`
+- Ticket I6 Tree-sitter parse into an in-memory symbol, import, and call model
 
 Not in place:
 
-- Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
+- Relationship resolve, chunking, Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -252,6 +253,8 @@ Rules:
 ---
 
 ## Ticket I6 – Tree-sitter parse to intermediate model
+
+**Status**: implemented
 
 **Description**: Parse kept files into a normalized in-memory model.
 
