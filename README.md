@@ -2,6 +2,8 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
+Ingest is the current work. Ticket I0 froze the ingest contract below. Clone, parse, graph write, and the ingest routes are not implemented yet.
+
 ## Architecture
 
 - `app/core/` — settings, logging, and error responses
@@ -12,6 +14,7 @@ Foundation for a service that will later index git repositories into Neo4j and a
 Shared git, indexing, retrieval, and agent code will live in `app/engine/`. That folder is not created yet. When it is added:
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
+- Ingest HTTP will live in `app/modules/ingest/` and call `app/engine/`
 - Modules never import each other
 - `engine` must not import FastAPI and receives connectors as arguments so background workers can reuse it
 - Routes get connectors through FastAPI dependencies, never global instances
@@ -19,6 +22,54 @@ Shared git, indexing, retrieval, and agent code will live in `app/engine/`. That
 Adding a service means one new file in `app/connectors/` plus one `register` line in `build_registry()`. Adding a feature means one new folder in `app/modules/` plus one `include_router` call in `app/api/router.py`.
 
 The display name comes from `APP_NAME` in settings (`app_name`, default `devs-assist`) and is used for the API title, logs, and health responses.
+
+## Ingest contract (frozen)
+
+This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo tokens, and the query API come later. Query depends on ingest reaching `ready`.
+
+### Planned endpoints
+
+These routes are not implemented yet.
+
+- `POST /api/v1/ingest` — body `{ "repos": [ { "git_url", "branch?", "name?" } ] }`, 1–2 repos, returns `202` `{ "job_id", "status": "queued" }`
+- `GET /api/v1/ingest/{job_id}` — job status, per-repo stage, counts, error
+- `GET /api/v1/repos` — catalog
+- `GET /api/v1/repos/{repo_id}` — one repo
+- `DELETE /api/v1/repos/{repo_id}` — Postgres rows and Neo4j nodes for that `repo_id`
+
+Rules:
+
+- HTTPS only; reject `file://`, localhost, private IPs, and credentials in the URL
+- `branch` optional (default branch); `name` optional (from the repo path)
+- Same `(git_url, branch)` re-ingest replaces that repo’s graph
+- One repo failing does not cancel the other
+- Languages: Python and JS/TS/TSX; other extensions are skipped and counted
+- No cross-repo edges
+- Errors keep the existing `{"error": {"code", "message", "request_id"}}` shape
+
+### Pipeline
+
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background pipeline then runs per repo:
+
+1. Clone into `data/workspaces/`
+2. Drop noise
+3. Tree-sitter parse
+4. Resolve in-repo relationships
+5. Chunk
+6. Write the Neo4j graph
+7. Embed `CodeChunk` nodes into Neo4j
+
+Per-repo stages: `queued` → `cloning` → `filtering` → `parsing` → `resolving` → `chunking` → `writing_graph` → `embedding` → `ready` | `failed`
+
+Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail. A repo is `ready` only after embeddings are stored.
+
+### Storage split
+
+- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, optional `repo_files`. Unique `(git_url, branch)`.
+- **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. No separate vector database.
+- **Disk**: clone workspace under `data/workspaces/`. `data/` is gitignored.
+
+See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
 
 ## Setup and run
 
