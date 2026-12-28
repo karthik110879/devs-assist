@@ -29,6 +29,7 @@ _OPTIONAL_ENV = (
     "GIT_CLONE_MAX_BYTES",
     "INGEST_WORKSPACE_DIR",
     "INGEST_KEEP_WORKSPACE",
+    "INGEST_FILE_MAX_BYTES",
 )
 
 
@@ -70,10 +71,13 @@ def ready_fail_client() -> Iterator[TestClient]:
 
 @pytest.fixture
 def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    async def _skip_clone_stage(*_args: object, **_kwargs: object) -> None:
+    async def _skip_clone_and_filter(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr("app.modules.ingest.router.run_clone_stage", _skip_clone_stage)
+    monkeypatch.setattr(
+        "app.modules.ingest.router.run_clone_and_filter",
+        _skip_clone_and_filter,
+    )
     app = create_app()
     pool = FakePostgresPool()
     app.dependency_overrides[get_postgres] = lambda: SimpleNamespace(pool=pool)

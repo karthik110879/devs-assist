@@ -126,6 +126,12 @@ class FakePostgresPool:
             row["error"] = error
             row["updated_at"] = _now()
             return "UPDATE"
+        if "DELETE FROM repo_files" in normalized and "WHERE repo_id = $1" in normalized:
+            repo_id = args[0]
+            self.repo_files = {
+                key: value for key, value in self.repo_files.items() if key[0] != repo_id
+            }
+            return "DELETE"
         if "UPDATE ingest_jobs" in normalized:
             job_id, status, error = args
             row = self.ingest_jobs[job_id]

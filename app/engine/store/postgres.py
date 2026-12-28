@@ -313,6 +313,18 @@ async def upsert_repo_file(
         )
 
 
+async def delete_repo_files(pool: Pool | None, repo_id: UUID) -> None:
+    pool = require_pool(pool)
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """
+            DELETE FROM repo_files
+            WHERE repo_id = $1
+            """,
+            repo_id,
+        )
+
+
 async def list_repo_files(pool: Pool | None, repo_id: UUID) -> list[dict[str, Any]]:
     pool = require_pool(pool)
     async with pool.acquire() as connection:

@@ -23,10 +23,11 @@ Already in place:
 - Ticket I2 Neo4j schema, stable node ids, and scoped `repo_id` lookup/delete in `app/engine/graph/`
 - Ticket I3 ingest HTTP routes in `app/modules/ingest/`
 - Ticket I4 background clone into `data/workspaces/` with commit SHA stored on the repo row
+- Ticket I5 file walk and noise filter, with kept Rails, Angular, React, and Python source written to `repo_files`
 
 Not in place:
 
-- Noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
+- Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -108,7 +109,7 @@ Rules:
 
 **Job status**: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail.
 
-**Languages for first two repos**: Python and JS/TS/TSX. Other extensions are skipped and counted.
+**Languages for first two repos**: Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles (`.html`, `.css`, `.scss`). Other extensions are skipped and counted.
 
 **Out of scope for this slice**: query/LLM, UI, auth, webhooks, private-repo tokens, compiler-grade call graphs, cross-repo linking, PR generation, test generation.
 
@@ -124,7 +125,7 @@ Rules:
 
 - 1–2 public HTTPS Git URLs per request; async job; HTTPS allowlist; status values above
 - Postgres owns catalog and jobs; Neo4j owns graph, chunks, and embeddings
-- Languages: Python and JS/TS/TSX; no cross-repo edges
+- Languages: Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles; no cross-repo edges
 - Embeddings run during ingest; `embedding` is a required stage
 - README architecture notes match `modules/ingest` → `engine` → connectors
 
@@ -228,21 +229,25 @@ Rules:
 
 ## Ticket I5 – File walk and noise filter
 
+**Status**: implemented
+
 **Description**: Keep first-party source files and drop noise before parse.
 
 **Tasks**:
 
 - Walk the clone
 - Default ignore dirs: `.git`, `node_modules`, `.venv`, `venv`, `dist`, `build`, `coverage`, `__pycache__`, `.next`, `target`, `vendor`
+- Stack ignore dirs: Rails `tmp`, `log`, `storage`, `.bundle`; Angular/React `.angular`, `.cache`, `storybook-static`, `.turbo`, `out`
+- Generated asset dirs: `public/assets`, `public/packs`, `public/packs-test`, `app/assets/builds`
 - Honor repo `.gitignore`
 - Skip binaries, minified files (`*.min.js`, `*.min.css`), generated files (`*_pb2.py`, `*.pyc`), lockfiles, and files over a size cap
-- Detect language by extension; skip unsupported extensions
+- Detect language by extension or known filename; keep Python, Ruby/Rails, JS/TS/TSX, `.html`, `.css`, and `.scss`; skip unsupported extensions
 - Record skip reasons and content hashes when `repo_files` exists
 - Write walk counts onto the job-repo row: seen, kept, skipped
 
 **Touch points**: `app/engine/filter/`, parser input, Postgres counts
 
-**Acceptance**: `node_modules`, `.git`, `dist`, and a `.min.js` file are skipped. A normal `.py` or `.ts` file is kept. Skip counts are stored.
+**Acceptance**: `node_modules`, `.git`, `dist`, Rails `tmp`/`log`, `public/packs`, and a `.min.js` file are skipped. A normal `.rb`, `.erb`, `.ts`, `.html`, or `.tsx` file is kept. Skip counts are stored.
 
 ---
 
@@ -252,7 +257,7 @@ Rules:
 
 **Tasks**:
 
-- Support Python and JS/TS/TSX
+- Support Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles
 - Extract File, Class, Function, Method with: `id`, `repo_id`, `kind`, `name`, `qualified_name`, `file_path`, `start_line`, `end_line`, `signature`, `docstring`, `source`
 - Nested functions and class methods get distinct qualified names
 - Emit raw imports and raw call sites; do not resolve them yet
@@ -261,7 +266,7 @@ Rules:
 
 **Touch points**: `app/engine/parse/`, `requirements.txt` (tree-sitter + language pack), `tests/fixtures/`
 
-**Acceptance**: A small Python fixture and a small TS fixture produce stable qualified names, line ranges, imports, and call sites.
+**Acceptance**: A small Python fixture, a small Ruby fixture, and a small TS fixture produce stable qualified names, line ranges, imports, and call sites.
 
 ---
 

@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     git_clone_max_bytes: int = 104_857_600
     ingest_workspace_dir: str = "data/workspaces"
     ingest_keep_workspace: bool = False
+    ingest_file_max_bytes: int = 1_048_576
 
     @field_validator(
         "neo4j_uri",
@@ -122,6 +123,13 @@ class Settings(BaseSettings):
     def _blank_keep_workspace_to_default(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return False
+        return value
+
+    @field_validator("ingest_file_max_bytes", mode="before")
+    @classmethod
+    def _blank_file_max_bytes_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 1_048_576
         return value
 
     @property
