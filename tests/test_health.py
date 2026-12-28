@@ -11,6 +11,19 @@ def test_live_returns_ok(client: TestClient) -> None:
     assert response.headers["X-Request-ID"]
 
 
+def test_ready_reports_unconfigured_connectors(client: TestClient) -> None:
+    response = client.get("/api/v1/health/ready")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["checks"]["neo4j"] == {"status": "not_configured", "detail": "not_configured"}
+    assert body["checks"]["postgres"] == {
+        "status": "not_configured",
+        "detail": "not_configured",
+    }
+
+
 def test_ready_returns_ok_when_connector_succeeds(ready_ok_client: TestClient) -> None:
     response = ready_ok_client.get("/api/v1/health/ready")
 

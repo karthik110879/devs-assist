@@ -1,6 +1,6 @@
 # devs-assist
 
-Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains only the application skeleton: configuration, logging, a Neo4j connector, and health checks.
+Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
 ## Architecture
 
@@ -80,7 +80,7 @@ cp .env.example .env
 
 Open `.env` and set values as needed. `APP_NAME` is the one place that changes the name in docs, logs, and health responses.
 
-You can leave the Neo4j fields blank to start the app without AuraDB.
+You can leave the Neo4j and Postgres fields blank to start the app without those databases.
 
 ### 5. Optional: connect Neo4j AuraDB
 
@@ -103,7 +103,25 @@ Use the values from your Aura credentials file. Username and database may be `ne
 
 All Neo4j fields except `NEO4J_DATABASE` can stay blank if you are not using AuraDB yet. If URI, username, or password is blank, the app treats Neo4j as not configured.
 
-### 6. Start the server
+### 6. Optional: connect Postgres
+
+Postgres is for relational app data such as repositories, jobs, users, and other tables. Table modeling and migrations can be added separately. This step only connects the app to a Postgres server.
+
+1. Install and start Postgres locally, or use a hosted Postgres instance.
+2. Create a database and user for this project.
+3. Put the connection values in `.env`:
+
+```env
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DB=devs_assist
+POSTGRES_USER=devs_assist
+POSTGRES_PASSWORD=your-password
+```
+
+Leave `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` blank if you are not using Postgres yet. The app treats Postgres as not configured in that case.
+
+### 7. Start the server
 
 From the project folder, with `.venv` activated:
 
@@ -118,11 +136,11 @@ Uvicorn running on http://127.0.0.1:8000
 Application startup complete.
 ```
 
-If Neo4j is configured, the log should also include `Neo4j driver created`. Leave this terminal open while you use the API.
+If Neo4j is configured, the log should also include `Neo4j driver created`. If Postgres is configured, the log should include `Postgres pool created`. Leave this terminal open while you use the API.
 
 If port 8000 is already in use, stop the other uvicorn process with `Ctrl+C`, then start again.
 
-### 7. Check that it is running
+### 8. Check that it is running
 
 Open these in a browser, Postman, or curl:
 
@@ -136,32 +154,35 @@ Open these in a browser, Postman, or curl:
 {"status": "ok", "service": "devs-assist"}
 ```
 
-**Ready without Neo4j credentials** should return `200` with `"neo4j": {"status": "not_configured"}`.
-
-**Ready with a working AuraDB instance** should return `200`:
+**Ready without database credentials** should return `200` with both connectors `not_configured`:
 
 ```json
 {
   "status": "ok",
   "service": "devs-assist",
   "checks": {
-    "neo4j": {"status": "ok", "detail": "ok"}
+    "neo4j": {"status": "not_configured", "detail": "not_configured"},
+    "postgres": {"status": "not_configured", "detail": "not_configured"}
   }
 }
 ```
 
-**Ready with bad Aura credentials or an unreachable instance** returns `503`. The app stays up.
+**Ready with working AuraDB and Postgres** should return `200` and `"status": "ok"` for both checks.
+
+**Ready with bad credentials or an unreachable configured database** returns `503`. The app stays up.
 
 On `/docs`, expand an endpoint, click **Try it out**, then **Execute**.
 
-### 8. Troubleshooting
+### 9. Troubleshooting
 
 - `Neo4j is not configured` at startup: `.env` was not loaded, or URI, username, or password is blank. Save `.env`, start uvicorn from the project folder, and restart after any `.env` change.
 - Ready returns `not_configured` after you filled `.env`: you are probably hitting an older server process. Stop every uvicorn window, start one server, and call `/ready` again.
 - Ready returns `503` and the log shows `CERTIFICATE_VERIFY_FAILED`: TLS verification failed. Keep `neo4j+s://`, confirm the instance is **Running**, and restart. If a proxy or antivirus still intercepts TLS, set `NEO4J_TLS_CA_FILE` to that interceptor's PEM root certificate.
+- Postgres ready check is `not_configured`: `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, or `POSTGRES_PASSWORD` is blank.
+- Postgres ready check is `failed`: Postgres is not running, or the host, port, database, user, or password is wrong.
 - `venv` create fails with permission denied: activate the existing `.venv` instead of recreating it, or stop uvicorn first.
 
-The app starts even when Neo4j is unset, paused, or unreachable. Unconfigured connectors are reported as `not_configured` and do not fail readiness. A configured connector that fails or times out makes readiness return `503`.
+The app starts even when Neo4j or Postgres is unset or unreachable. Unconfigured connectors are reported as `not_configured` and do not fail readiness. A configured connector that fails or times out makes readiness return `503`.
 
 ## Tests and lint
 
@@ -182,7 +203,7 @@ Health tests use a fake connector. They do not need a real database.
 registry.register(MyConnector(settings))
 ```
 
-The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`.
+The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` in `app/api/deps.py`.
 
 ## Add a module
 
