@@ -1,0 +1,63 @@
+from functools import lru_cache
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """The only place that reads environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+    )
+
+    app_name: str = "devs-assist"
+    log_level: str = "INFO"
+    cors_origins: str = ""
+    health_check_timeout_seconds: float = 2.0
+
+    neo4j_uri: str | None = None
+    neo4j_username: str | None = None
+    neo4j_password: SecretStr | None = None
+    neo4j_database: str = "neo4j"
+    neo4j_tls_ca_file: str | None = None
+
+    @field_validator("neo4j_uri", "neo4j_username", "neo4j_tls_ca_file", mode="before")
+    @classmethod
+    def _blank_optional_str(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("neo4j_password", mode="before")
+    @classmethod
+    def _blank_password_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("neo4j_database", mode="before")
+    @classmethod
+    def _blank_database_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "neo4j"
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def neo4j_configured(self) -> bool:
+        return bool(self.neo4j_uri and self.neo4j_username and self.neo4j_password)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

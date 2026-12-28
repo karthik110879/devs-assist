@@ -1,0 +1,54 @@
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fakes import FakeConnector
+from fastapi.testclient import TestClient
+
+from app.api.deps import get_registry
+from app.connectors.registry import ConnectorRegistry
+from app.core.config import get_settings
+from app.main import create_app
+
+_NEO4J_ENV = (
+    "NEO4J_URI",
+    "NEO4J_USERNAME",
+    "NEO4J_PASSWORD",
+    "NEO4J_DATABASE",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_NAME", "devs-assist")
+    for key in _NEO4J_ENV:
+        monkeypatch.delenv(key, raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _client_for(connector: FakeConnector | None = None) -> Iterator[TestClient]:
+    app = create_app()
+    if connector is not None:
+        registry = ConnectorRegistry()
+        registry.register(connector)
+        app.dependency_overrides[get_registry] = lambda: registry
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    yield from _client_for()
+
+
+@pytest.fixture
+def ready_ok_client() -> Iterator[TestClient]:
+    yield from _client_for(FakeConnector(ok=True))
+
+
+@pytest.fixture
+def ready_fail_client() -> Iterator[TestClient]:
+    yield from _client_for(FakeConnector(ok=False))
