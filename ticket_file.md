@@ -18,12 +18,12 @@ Already in place:
 - Health: `GET /api/v1/health/live`, `GET /api/v1/health/ready`
 - Neo4j Aura connector and Postgres connector
 - Architecture: `modules` → `engine` → `connectors` → `core`
-- `app/engine/` is reserved and not created yet
 - Ticket I0 contract is frozen in this file and in `README.md`
+- Ticket I1 Postgres catalog/job schema and store helpers in `app/engine/store/`
 
 Not in place:
 
-- Ingest routes, Git clone, noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j schema/writer, Postgres tables, embeddings
+- Ingest routes, Git clone, noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j schema/writer, embeddings
 
 Stack for this slice:
 
@@ -139,6 +139,8 @@ Rules:
 ---
 
 ## Ticket I1 – Postgres catalog and job schema
+
+**Status**: implemented
 
 **Description**: Persist repo metadata and ingest progress in Postgres.
 
@@ -392,7 +394,7 @@ Rules:
 Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 
 1. I0 contract (frozen)
-2. I1 Postgres schema and I2 Neo4j schema
+2. I1 Postgres schema (implemented); next is I2 Neo4j schema
 3. I3 API (job records only)
 4. I4 clone → I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
 5. I10 orchestrator

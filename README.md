@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below. Clone, parse, graph write, and the ingest routes are not implemented yet.
+Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres catalog tables are created on startup when the database is connected. Clone, parse, graph write, and the ingest routes are not implemented yet.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Ingest is the current work. Ticket I0 froze the ingest contract below. Clone, pa
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code will live in `app/engine/`. That folder is not created yet. When it is added:
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP will live in `app/modules/ingest/` and call `app/engine/`
@@ -65,7 +65,7 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 
 ### Storage split
 
-- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, optional `repo_files`. Unique `(git_url, branch)`.
+- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. No separate vector database.
 - **Disk**: clone workspace under `data/workspaces/`. `data/` is gitignored.
 
@@ -156,7 +156,7 @@ All Neo4j fields except `NEO4J_DATABASE` can stay blank if you are not using Aur
 
 ### 6. Optional: connect Postgres
 
-Postgres is for relational app data such as repositories, jobs, users, and other tables. Table modeling and migrations can be added separately. This step only connects the app to a Postgres server.
+Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, and `repo_files`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
 
 1. Install and start Postgres locally, or use a hosted Postgres instance.
 2. Create a database and user for this project.
@@ -187,7 +187,7 @@ Uvicorn running on http://127.0.0.1:8000
 Application startup complete.
 ```
 
-If Neo4j is configured, the log should also include `Neo4j driver created`. If Postgres is configured, the log should include `Postgres pool created`. Leave this terminal open while you use the API.
+If Neo4j is configured, the log should also include `Neo4j driver created`. If Postgres is configured, the log should include `Postgres pool created` and `Postgres schema ready`. Leave this terminal open while you use the API.
 
 If port 8000 is already in use, stop the other uvicorn process with `Ctrl+C`, then start again.
 
@@ -267,4 +267,4 @@ from app.modules.<feature>.router import router as feature_router
 api_router.include_router(feature_router)
 ```
 
-Keep shared non-HTTP logic out of modules. Once `app/engine/` exists, modules call engine functions and pass connectors obtained from FastAPI dependencies.
+Keep shared non-HTTP logic out of modules. Modules call engine functions and pass connectors obtained from FastAPI dependencies.
