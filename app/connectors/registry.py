@@ -3,6 +3,7 @@ import logging
 
 from app.connectors.base import Connector, ConnectorNotConfigured
 from app.connectors.neo4j import Neo4jConnector
+from app.connectors.postgres import PostgresConnector
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,9 @@ class ConnectorRegistry:
 
     def register(self, connector: Connector) -> None:
         self._connectors[connector.name] = connector
+
+    def get(self, name: str) -> Connector:
+        return self._connectors[name]
 
     async def start(self) -> None:
         for connector in self._connectors.values():
@@ -52,4 +56,5 @@ class ConnectorRegistry:
 def build_registry(settings: Settings) -> ConnectorRegistry:
     registry = ConnectorRegistry()
     registry.register(Neo4jConnector(settings))
+    registry.register(PostgresConnector(settings))
     return registry

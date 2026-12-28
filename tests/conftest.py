@@ -10,11 +10,17 @@ from app.connectors.registry import ConnectorRegistry
 from app.core.config import get_settings
 from app.main import create_app
 
-_NEO4J_ENV = (
+_OPTIONAL_ENV = (
     "NEO4J_URI",
     "NEO4J_USERNAME",
     "NEO4J_PASSWORD",
     "NEO4J_DATABASE",
+    "NEO4J_TLS_CA_FILE",
+    "POSTGRES_HOST",
+    "POSTGRES_PORT",
+    "POSTGRES_DB",
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
 )
 
 
@@ -22,7 +28,7 @@ _NEO4J_ENV = (
 def isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_NAME", "devs-assist")
-    for key in _NEO4J_ENV:
+    for key in _OPTIONAL_ENV:
         monkeypatch.delenv(key, raising=False)
     get_settings.cache_clear()
     yield

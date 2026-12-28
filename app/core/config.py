@@ -25,7 +25,21 @@ class Settings(BaseSettings):
     neo4j_database: str = "neo4j"
     neo4j_tls_ca_file: str | None = None
 
-    @field_validator("neo4j_uri", "neo4j_username", "neo4j_tls_ca_file", mode="before")
+    postgres_host: str | None = None
+    postgres_port: int = 5432
+    postgres_db: str | None = None
+    postgres_user: str | None = None
+    postgres_password: SecretStr | None = None
+
+    @field_validator(
+        "neo4j_uri",
+        "neo4j_username",
+        "neo4j_tls_ca_file",
+        "postgres_host",
+        "postgres_db",
+        "postgres_user",
+        mode="before",
+    )
     @classmethod
     def _blank_optional_str(cls, value: object) -> object:
         if isinstance(value, str):
@@ -33,11 +47,18 @@ class Settings(BaseSettings):
             return stripped or None
         return value
 
-    @field_validator("neo4j_password", mode="before")
+    @field_validator("neo4j_password", "postgres_password", mode="before")
     @classmethod
     def _blank_password_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("postgres_port", mode="before")
+    @classmethod
+    def _blank_port_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 5432
         return value
 
     @field_validator("neo4j_database", mode="before")
@@ -56,6 +77,15 @@ class Settings(BaseSettings):
     @property
     def neo4j_configured(self) -> bool:
         return bool(self.neo4j_uri and self.neo4j_username and self.neo4j_password)
+
+    @property
+    def postgres_configured(self) -> bool:
+        return bool(
+            self.postgres_host
+            and self.postgres_db
+            and self.postgres_user
+            and self.postgres_password
+        )
 
 
 @lru_cache
