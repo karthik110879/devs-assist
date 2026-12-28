@@ -161,7 +161,6 @@ On `/docs`, expand an endpoint, click **Try it out**, then **Execute**.
 - Ready returns `503` and the log shows `CERTIFICATE_VERIFY_FAILED`: TLS verification failed. Keep `neo4j+s://`, confirm the instance is **Running**, and restart. If a proxy or antivirus still intercepts TLS, set `NEO4J_TLS_CA_FILE` to that interceptor's PEM root certificate.
 - `venv` create fails with permission denied: activate the existing `.venv` instead of recreating it, or stop uvicorn first.
 
-If readiness returns `503` and the log shows `CERTIFICATE_VERIFY_FAILED` / `self-signed certificate in certificate chain`, TLS verification failed. Keep `neo4j+s://` and restart after confirming the Aura instance is Running. On Windows the driver loads the system CA stores plus the certifi bundle. If a proxy or antivirus still intercepts TLS, set `NEO4J_TLS_CA_FILE` to that interceptor's PEM root certificate. Do not switch the URI to `neo4j+ssc://` except as a one-off local diagnosis.
 The app starts even when Neo4j is unset, paused, or unreachable. Unconfigured connectors are reported as `not_configured` and do not fail readiness. A configured connector that fails or times out makes readiness return `503`.
 
 ## Tests and lint
