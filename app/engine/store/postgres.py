@@ -171,6 +171,20 @@ async def list_repos(pool: Pool | None) -> list[dict[str, Any]]:
     return [_record_to_dict(row) for row in rows]
 
 
+async def delete_repo(pool: Pool | None, repo_id: UUID) -> bool:
+    pool = require_pool(pool)
+    async with pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            DELETE FROM repositories
+            WHERE repo_id = $1
+            RETURNING repo_id
+            """,
+            repo_id,
+        )
+    return row is not None
+
+
 async def get_repo(pool: Pool | None, repo_id: UUID) -> dict[str, Any] | None:
     pool = require_pool(pool)
     async with pool.acquire() as connection:

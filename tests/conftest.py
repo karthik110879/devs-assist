@@ -1,11 +1,13 @@
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fake_postgres import FakePostgresPool
 from fakes import FakeConnector
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_registry
+from app.api.deps import get_postgres, get_registry
 from app.connectors.registry import ConnectorRegistry
 from app.core.config import get_settings
 from app.main import create_app
@@ -23,6 +25,10 @@ _OPTIONAL_ENV = (
     "POSTGRES_PASSWORD",
     "EMBEDDING_MODEL",
     "EMBEDDING_DIMENSIONS",
+    "GIT_CLONE_TIMEOUT_SECONDS",
+    "GIT_CLONE_MAX_BYTES",
+    "INGEST_WORKSPACE_DIR",
+    "INGEST_KEEP_WORKSPACE",
 )
 
 
@@ -60,3 +66,16 @@ def ready_ok_client() -> Iterator[TestClient]:
 @pytest.fixture
 def ready_fail_client() -> Iterator[TestClient]:
     yield from _client_for(FakeConnector(ok=False))
+
+
+@pytest.fixture
+def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    async def _skip_clone_stage(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.modules.ingest.router.run_clone_stage", _skip_clone_stage)
+    app = create_app()
+    pool = FakePostgresPool()
+    app.dependency_overrides[get_postgres] = lambda: SimpleNamespace(pool=pool)
+    with TestClient(app) as client:
+        yield client

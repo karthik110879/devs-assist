@@ -1,6 +1,7 @@
 from app.engine.store.errors import PostgresUnavailable
 from app.engine.store.postgres import (
     create_ingest_job,
+    delete_repo,
     get_job,
     get_repo,
     list_repo_files,
@@ -16,6 +17,7 @@ from app.engine.store.schema import ensure_schema
 __all__ = [
     "PostgresUnavailable",
     "create_ingest_job",
+    "delete_repo",
     "ensure_schema",
     "get_job",
     "get_repo",

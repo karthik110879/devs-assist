@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. Clone, parse, graph write, and the ingest routes are not implemented yet.
+Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone each repo in the background. Parse and graph write are not implemented yet.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres 
 Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema and scoped `repo_id` helpers are in `app/engine/graph/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
-- Ingest HTTP will live in `app/modules/ingest/` and call `app/engine/`
+- Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
 - Modules never import each other
 - `engine` must not import FastAPI and receives connectors as arguments so background workers can reuse it
 - Routes get connectors through FastAPI dependencies, never global instances
@@ -27,15 +27,15 @@ The display name comes from `APP_NAME` in settings (`app_name`, default `devs-as
 
 This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo tokens, and the query API come later. Query depends on ingest reaching `ready`.
 
-### Planned endpoints
-
-These routes are not implemented yet.
+### Endpoints
 
 - `POST /api/v1/ingest` — body `{ "repos": [ { "git_url", "branch?", "name?" } ] }`, 1–2 repos, returns `202` `{ "job_id", "status": "queued" }`
 - `GET /api/v1/ingest/{job_id}` — job status, per-repo stage, counts, error
 - `GET /api/v1/repos` — catalog
 - `GET /api/v1/repos/{repo_id}` — one repo
-- `DELETE /api/v1/repos/{repo_id}` — Postgres rows and Neo4j nodes for that `repo_id`
+- `DELETE /api/v1/repos/{repo_id}` — Postgres catalog rows for that `repo_id`. Neo4j node delete lands with the later re-ingest and safety ticket.
+
+These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background clone then fetches each repo into `data/workspaces/{job_id}/{repo_id}/` and stores the commit SHA. Parse is still later work, so a successful clone stays at stage `cloning`.
 
 Rules:
 
@@ -49,9 +49,9 @@ Rules:
 
 ### Pipeline
 
-`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background pipeline then runs per repo:
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone then runs per repo. Later tickets add the rest of the pipeline:
 
-1. Clone into `data/workspaces/`
+1. Clone into `data/workspaces/{job_id}/{repo_id}/`
 2. Drop noise
 3. Tree-sitter parse
 4. Resolve in-repo relationships
@@ -67,13 +67,13 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 
 - **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
-- **Disk**: clone workspace under `data/workspaces/`. `data/` is gitignored.
+- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI.
 
 See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
 
 ## Setup and run
 
-Python 3.12 or newer is required. Do not commit `.env`. It is gitignored. Share credentials with teammates separately.
+Python 3.12 or newer is required. `git` must be on `PATH` for ingest clones. Do not commit `.env`. It is gitignored. Share credentials with teammates separately.
 
 ### 1. Get the code
 
@@ -173,6 +173,17 @@ POSTGRES_PASSWORD=your-password
 ```
 
 Leave `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` blank if you are not using Postgres yet. The app treats Postgres as not configured in that case.
+
+Clone settings, with defaults:
+
+```env
+GIT_CLONE_TIMEOUT_SECONDS=60
+GIT_CLONE_MAX_BYTES=104857600
+INGEST_WORKSPACE_DIR=data/workspaces
+INGEST_KEEP_WORKSPACE=false
+```
+
+A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. A successful clone is kept for later pipeline stages.
 
 ### 7. Start the server
 

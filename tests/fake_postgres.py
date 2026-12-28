@@ -177,6 +177,20 @@ class FakePostgresPool:
                 )
             rows.sort(key=lambda item: item["git_url"])
             return rows
+        if "DELETE FROM repositories" in normalized and "WHERE repo_id = $1" in normalized:
+            repo_id = args[0]
+            row = self.repositories.pop(repo_id, None)
+            if row is None:
+                return []
+            self.ingest_job_repos = {
+                key: value
+                for key, value in self.ingest_job_repos.items()
+                if key[1] != repo_id
+            }
+            self.repo_files = {
+                key: value for key, value in self.repo_files.items() if key[0] != repo_id
+            }
+            return [{"repo_id": repo_id}]
         if "FROM repositories" in normalized and "WHERE repo_id = $1" in normalized:
             repo_id = args[0]
             row = self.repositories.get(repo_id)

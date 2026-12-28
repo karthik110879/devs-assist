@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimensions: int = 384
 
+    git_clone_timeout_seconds: float = 60.0
+    git_clone_max_bytes: int = 104_857_600
+    ingest_workspace_dir: str = "data/workspaces"
+    ingest_keep_workspace: bool = False
+
     @field_validator(
         "neo4j_uri",
         "neo4j_username",
@@ -87,6 +92,36 @@ class Settings(BaseSettings):
     def _blank_embedding_dimensions_to_default(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return 384
+        return value
+
+    @field_validator("git_clone_timeout_seconds", mode="before")
+    @classmethod
+    def _blank_clone_timeout_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 60.0
+        return value
+
+    @field_validator("git_clone_max_bytes", mode="before")
+    @classmethod
+    def _blank_clone_max_bytes_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 104_857_600
+        return value
+
+    @field_validator("ingest_workspace_dir", mode="before")
+    @classmethod
+    def _blank_workspace_dir_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "data/workspaces"
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("ingest_keep_workspace", mode="before")
+    @classmethod
+    def _blank_keep_workspace_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return False
         return value
 
     @property

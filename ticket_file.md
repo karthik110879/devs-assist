@@ -21,10 +21,12 @@ Already in place:
 - Ticket I0 contract is frozen in this file and in `README.md`
 - Ticket I1 Postgres catalog/job schema and store helpers in `app/engine/store/`
 - Ticket I2 Neo4j schema, stable node ids, and scoped `repo_id` lookup/delete in `app/engine/graph/`
+- Ticket I3 ingest HTTP routes in `app/modules/ingest/`
+- Ticket I4 background clone into `data/workspaces/` with commit SHA stored on the repo row
 
 Not in place:
 
-- Ingest routes, Git clone, noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
+- Noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -183,6 +185,8 @@ Rules:
 
 ## Ticket I3 – Batch ingest API
 
+**Status**: implemented
+
 **Description**: Expose the ingest contract over FastAPI. This ticket creates job records; the pipeline can still be a stub.
 
 **Tasks**:
@@ -201,6 +205,8 @@ Rules:
 ---
 
 ## Ticket I4 – Clone and workspace
+
+**Status**: implemented
 
 **Description**: Fetch each requested repo onto disk and record the commit that will be indexed.
 
@@ -399,12 +405,13 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 1. I0 contract (frozen)
 2. I1 Postgres schema (implemented)
 3. I2 Neo4j schema (implemented)
-4. I3 API (job records only)
-5. I4 clone → I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
-6. I10 orchestrator
-7. I12 re-ingest, delete, safety
-8. I11 embeddings (required before a repo can be `ready`)
-9. I13 tests throughout, with a final fixture proof
+4. I3 API (implemented)
+5. I4 clone (implemented); next is I5 filter
+6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
+7. I10 orchestrator
+8. I12 re-ingest, delete, safety
+9. I11 embeddings (required before a repo can be `ready`)
+10. I13 tests throughout, with a final fixture proof
 
 Each plan should name files under `app/modules/ingest/`, `app/engine/`, connectors, settings, and tests.
 
