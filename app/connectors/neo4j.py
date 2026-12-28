@@ -16,6 +16,14 @@ class Neo4jConnector(Connector):
         self._settings = settings
         self._driver: AsyncDriver | None = None
 
+    @property
+    def driver(self) -> AsyncDriver | None:
+        return self._driver
+
+    @property
+    def database(self) -> str:
+        return self._settings.neo4j_database
+
     async def connect(self) -> None:
         if not self._settings.neo4j_configured:
             logger.info("Neo4j is not configured; skipping driver setup")

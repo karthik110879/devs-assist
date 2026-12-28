@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres catalog tables are created on startup when the database is connected. Clone, parse, graph write, and the ingest routes are not implemented yet.
+Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. Clone, parse, graph write, and the ingest routes are not implemented yet.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Ingest is the current work. Ticket I0 froze the ingest contract below. Postgres 
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`.
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema and scoped `repo_id` helpers are in `app/engine/graph/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP will live in `app/modules/ingest/` and call `app/engine/`
@@ -66,7 +66,7 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 ### Storage split
 
 - **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
-- **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. No separate vector database.
+- **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
 - **Disk**: clone workspace under `data/workspaces/`. `data/` is gitignored.
 
 See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
@@ -154,6 +154,8 @@ Use the values from your Aura credentials file. Username and database may be `ne
 
 All Neo4j fields except `NEO4J_DATABASE` can stay blank if you are not using AuraDB yet. If URI, username, or password is blank, the app treats Neo4j as not configured.
 
+When Neo4j is connected, startup creates uniqueness constraints on node `id`, `repo_id` indexes, and a cosine vector index on `CodeChunk.embedding`. Graph helpers need a live driver and raise a clear error if Neo4j is not configured.
+
 ### 6. Optional: connect Postgres
 
 Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, and `repo_files`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
@@ -187,7 +189,7 @@ Uvicorn running on http://127.0.0.1:8000
 Application startup complete.
 ```
 
-If Neo4j is configured, the log should also include `Neo4j driver created`. If Postgres is configured, the log should include `Postgres pool created` and `Postgres schema ready`. Leave this terminal open while you use the API.
+If Neo4j is configured, the log should also include `Neo4j driver created` and `Neo4j schema ready`. If Postgres is configured, the log should include `Postgres pool created` and `Postgres schema ready`. Leave this terminal open while you use the API.
 
 If port 8000 is already in use, stop the other uvicorn process with `Ctrl+C`, then start again.
 
@@ -254,7 +256,7 @@ Health tests use a fake connector. They do not need a real database.
 registry.register(MyConnector(settings))
 ```
 
-The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` in `app/api/deps.py`.
+The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` or the Neo4j driver through `get_neo4j` in `app/api/deps.py`.
 
 ## Add a module
 

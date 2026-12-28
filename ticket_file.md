@@ -20,10 +20,11 @@ Already in place:
 - Architecture: `modules` → `engine` → `connectors` → `core`
 - Ticket I0 contract is frozen in this file and in `README.md`
 - Ticket I1 Postgres catalog/job schema and store helpers in `app/engine/store/`
+- Ticket I2 Neo4j schema, stable node ids, and scoped `repo_id` lookup/delete in `app/engine/graph/`
 
 Not in place:
 
-- Ingest routes, Git clone, noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j schema/writer, embeddings
+- Ingest routes, Git clone, noise filter, Tree-sitter parse, relationship resolve, chunking, Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -161,6 +162,8 @@ Rules:
 ---
 
 ## Ticket I2 – Neo4j schema for multi-repo ingest
+
+**Status**: implemented
 
 **Description**: Create an idempotent AuraDB schema for isolated per-repo graphs.
 
@@ -394,13 +397,14 @@ Rules:
 Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 
 1. I0 contract (frozen)
-2. I1 Postgres schema (implemented); next is I2 Neo4j schema
-3. I3 API (job records only)
-4. I4 clone → I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
-5. I10 orchestrator
-6. I12 re-ingest, delete, safety
-7. I11 embeddings (required before a repo can be `ready`)
-8. I13 tests throughout, with a final fixture proof
+2. I1 Postgres schema (implemented)
+3. I2 Neo4j schema (implemented)
+4. I3 API (job records only)
+5. I4 clone → I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
+6. I10 orchestrator
+7. I12 re-ingest, delete, safety
+8. I11 embeddings (required before a repo can be `ready`)
+9. I13 tests throughout, with a final fixture proof
 
 Each plan should name files under `app/modules/ingest/`, `app/engine/`, connectors, settings, and tests.
 

@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     postgres_user: str | None = None
     postgres_password: SecretStr | None = None
 
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimensions: int = 384
+
     @field_validator(
         "neo4j_uri",
         "neo4j_username",
@@ -68,6 +71,22 @@ class Settings(BaseSettings):
             return "neo4j"
         if isinstance(value, str):
             return value.strip()
+        return value
+
+    @field_validator("embedding_model", mode="before")
+    @classmethod
+    def _blank_embedding_model_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "sentence-transformers/all-MiniLM-L6-v2"
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("embedding_dimensions", mode="before")
+    @classmethod
+    def _blank_embedding_dimensions_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 384
         return value
 
     @property
