@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, and chunk each repo in the background. Graph write is not implemented yet.
+Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, and write each repo graph in the background. A successful repo stops at `writing_graph`. Neo4j must be configured for that stage.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Ingest is the current work. Ticket I0 froze the ingest contract below, and the l
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema and scoped `repo_id` helpers are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`.
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
@@ -35,7 +35,7 @@ This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo
 - `GET /api/v1/repos/{repo_id}` — one repo
 - `DELETE /api/v1/repos/{repo_id}` — Postgres catalog rows for that `repo_id`. Neo4j node delete lands with the later re-ingest and safety ticket.
 
-These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, and splits the code into chunks. Graph write is still later work, so a successful repo stays at stage `chunking`.
+These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, splits the code into chunks, and writes the graph. A successful repo stays at stage `writing_graph`. If Neo4j is not configured, `POST /ingest` still returns `202`, and that repo fails at graph write with `Neo4j is not configured`.
 
 Rules:
 
@@ -49,7 +49,7 @@ Rules:
 
 ### Pipeline
 
-`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, resolve, and chunk then run per repo. Later tickets add the rest of the pipeline:
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, resolve, chunk, and graph write then run per repo. Later tickets add the rest of the pipeline:
 
 1. Clone into `data/workspaces/{job_id}/{repo_id}/`
 2. Drop noise and record kept files
@@ -67,7 +67,7 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 
 - **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
-- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal.
+- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal. Graph write deletes that repo’s existing nodes in batches, then merges Repo, File, Class, Function, Method, ExternalModule, and CodeChunk nodes on those ids. Source text is stored only on `CodeChunk`. Graph write adds `nodes_written` and `relationships_written`.
 
 See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
 

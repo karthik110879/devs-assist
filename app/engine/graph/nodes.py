@@ -17,7 +17,9 @@ RETURN count(n) AS count
 
 DELETE_CYPHER = """
 MATCH (n {repo_id: $repo_id})
-DETACH DELETE n
+CALL (n) {
+  DETACH DELETE n
+} IN TRANSACTIONS OF 500 ROWS
 """
 
 

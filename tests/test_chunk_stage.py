@@ -1,5 +1,4 @@
 import asyncio
-import shutil
 from pathlib import Path
 from uuid import UUID
 
@@ -10,7 +9,6 @@ from app.engine.chunk.chunker import chunk_repo
 from app.engine.chunk.stage import run_chunk_stage
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
-from app.engine.pipeline import run_ingest_pipeline
 from app.engine.store.postgres import (
     create_ingest_job,
     get_job,
@@ -69,37 +67,6 @@ def test_chunk_stage_merges_counts_and_sets_chunking() -> None:
     assert row["counts"]["parsed"] == 2
     assert row["counts"]["function_chunks"] >= 1
     assert chunked[repo_id].chunks
-
-
-def test_pipeline_stops_at_chunking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pool = FakePostgresPool()
-    job_id, _ = _create_job(pool, "backend")
-
-    def _clone(_git_url: str, dest: Path, *_args: object, **_kwargs: object) -> str:
-        shutil.copytree(FIXTURE, dest, dirs_exist_ok=True)
-        return "abc123"
-
-    monkeypatch.setattr("app.engine.git.stage.clone_repo", _clone)
-    asyncio.run(
-        run_ingest_pipeline(
-            pool,
-            job_id,
-            workspace_dir=str(tmp_path / "workspaces"),
-            timeout_seconds=30,
-            max_bytes=10_000_000,
-            keep_workspace=False,
-            max_file_bytes=1_000_000,
-            max_chunk_chars=800,
-        )
-    )
-
-    row = _job_repos(pool, job_id)["backend"]
-    assert row["stage"] == "chunking"
-    assert row["counts"]["kept"] == 2
-    assert row["counts"]["parsed"] == 2
-    assert row["counts"]["imports_resolved"] == 1
-    assert row["counts"]["calls_unresolved"] == 2
-    assert row["counts"]["chunks"] >= 1
 
 
 def test_chunk_stage_skips_failed_repo() -> None:

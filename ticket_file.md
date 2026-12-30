@@ -27,10 +27,11 @@ Already in place:
 - Ticket I6 Tree-sitter parse into an in-memory symbol, import, and call model
 - Ticket I7 in-memory `DEFINES`, `IMPORTS`, `INHERITS`, and `CALLS` edges in `app/engine/resolve/`
 - Ticket I8 in-memory function, class, and module chunks in `app/engine/chunk/`
+- Ticket I9 Neo4j graph writer in `app/engine/graph/`
 
 Not in place:
 
-- Neo4j writer, embeddings
+- Embeddings
 
 Stack for this slice:
 
@@ -321,6 +322,8 @@ Rules:
 
 ## Ticket I9 – Graph writer
 
+**Status**: implemented
+
 **Description**: Write one repo’s resolved graph into Neo4j without duplicates.
 
 **Tasks**:
@@ -421,7 +424,7 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 3. I2 Neo4j schema (implemented)
 4. I3 API (implemented)
 5. I4 clone (implemented)
-6. I5 filter → I6 parse → I7 resolve → I8 chunk (implemented); next is I9 write
+6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 graph write (implemented); next is I10
 7. I10 orchestrator
 8. I12 re-ingest, delete, safety
 9. I11 embeddings (required before a repo can be `ready`)

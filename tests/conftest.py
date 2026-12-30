@@ -7,7 +7,7 @@ from fake_postgres import FakePostgresPool
 from fakes import FakeConnector
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_postgres, get_registry
+from app.api.deps import get_neo4j, get_postgres, get_registry
 from app.connectors.registry import ConnectorRegistry
 from app.core.config import get_settings
 from app.main import create_app
@@ -82,5 +82,8 @@ def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     app = create_app()
     pool = FakePostgresPool()
     app.dependency_overrides[get_postgres] = lambda: SimpleNamespace(pool=pool)
+    app.dependency_overrides[get_neo4j] = lambda: SimpleNamespace(
+        driver=None, database="neo4j"
+    )
     with TestClient(app) as client:
         yield client

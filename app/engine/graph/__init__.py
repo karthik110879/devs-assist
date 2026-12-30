@@ -9,6 +9,8 @@ from app.engine.graph.schema import (
     require_driver,
     symbol_node_id,
 )
+from app.engine.graph.stage import run_graph_stage
+from app.engine.graph.writer import write_repo_graph
 
 __all__ = [
     "Neo4jUnavailable",
@@ -21,5 +23,7 @@ __all__ = [
     "list_repo_nodes",
     "repo_node_id",
     "require_driver",
+    "run_graph_stage",
     "symbol_node_id",
+    "write_repo_graph",
 ]

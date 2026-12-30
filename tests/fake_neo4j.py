@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_NODE_MERGE = re.compile(r"MERGE \(n:(\w+) \{id: row\.id\}\)")
+_EDGE_MERGE = re.compile(r"MERGE \(a\)-\[r:(\w+)")
 
 
 class FakeNeo4jResult:
@@ -54,6 +58,19 @@ class FakeNeo4jSession:
             self._driver.nodes = [
                 node for node in self._driver.nodes if node["repo_id"] != repo_id
             ]
+            self._driver.relationships = [
+                rel for rel in self._driver.relationships if rel["repo_id"] != repo_id
+            ]
+            return FakeNeo4jResult([])
+
+        node_merge = _NODE_MERGE.search(normalized)
+        if node_merge is not None:
+            self._merge_nodes(node_merge.group(1), params.get("rows") or [])
+            return FakeNeo4jResult([])
+
+        edge_merge = _EDGE_MERGE.search(normalized)
+        if edge_merge is not None:
+            self._merge_edges(edge_merge.group(1), params.get("rows") or [])
             return FakeNeo4jResult([])
 
         if "count(n)" in normalized:
@@ -77,6 +94,44 @@ class FakeNeo4jSession:
 
         return FakeNeo4jResult([])
 
+    def _merge_nodes(self, label: str, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            existing = next(
+                (
+                    node
+                    for node in self._driver.nodes
+                    if node["id"] == row["id"] and label in node["labels"]
+                ),
+                None,
+            )
+            if existing is None:
+                stored = dict(row)
+                stored["labels"] = [label]
+                self._driver.nodes.append(stored)
+            else:
+                existing.update(row)
+
+    def _merge_edges(self, kind: str, rows: list[dict[str, Any]]) -> None:
+        node_ids = {node["id"] for node in self._driver.nodes}
+        for row in rows:
+            if row["from_id"] not in node_ids or row["to_id"] not in node_ids:
+                continue
+            key = (kind, row["from_id"], row["to_id"], row.get("line"))
+            existing = next(
+                (
+                    rel
+                    for rel in self._driver.relationships
+                    if (rel["kind"], rel["from_id"], rel["to_id"], rel.get("line")) == key
+                ),
+                None,
+            )
+            stored = dict(row)
+            stored["kind"] = kind
+            if existing is None:
+                self._driver.relationships.append(stored)
+            else:
+                existing.update(stored)
+
 
 class FakeNeo4jDriver:
     """In-memory stand-in for the Neo4j driver methods used by graph helpers."""
@@ -84,6 +139,7 @@ class FakeNeo4jDriver:
     def __init__(self) -> None:
         self.statements: list[str] = []
         self.nodes: list[dict[str, Any]] = []
+        self.relationships: list[dict[str, Any]] = []
 
     def session(self, database: str | None = None) -> FakeNeo4jSession:
         return FakeNeo4jSession(self)

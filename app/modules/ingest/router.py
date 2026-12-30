@@ -3,7 +3,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 
-from app.api.deps import get_postgres
+from app.api.deps import get_neo4j, get_postgres
+from app.connectors.neo4j import Neo4jConnector
 from app.connectors.postgres import PostgresConnector
 from app.core.config import Settings, get_settings
 from app.engine.git.urls import UnsafeGitUrl
@@ -30,6 +31,7 @@ async def create_ingest(
     body: IngestRequest,
     background_tasks: BackgroundTasks,
     postgres: Annotated[PostgresConnector, Depends(get_postgres)],
+    neo4j: Annotated[Neo4jConnector, Depends(get_neo4j)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> IngestAccepted:
     try:
@@ -49,6 +51,8 @@ async def create_ingest(
         keep_workspace=settings.ingest_keep_workspace,
         max_file_bytes=settings.ingest_file_max_bytes,
         max_chunk_chars=settings.ingest_chunk_max_chars,
+        driver=neo4j.driver,
+        database=neo4j.database,
     )
     return accepted
 
