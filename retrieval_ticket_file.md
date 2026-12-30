@@ -279,6 +279,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q1 – Source snapshot for retrieval
 
+**Status**: implemented
+
 **Description**: Keep the exact text of every indexed file so the agent can read and grep it.
 
 **Tasks**:
@@ -300,6 +302,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q2 – Search indexes
 
+**Status**: implemented
+
 **Description**: Add repo-scoped vector, keyword, and symbol lookup.
 
 **Tasks**:
@@ -309,7 +313,8 @@ These are settings. Every model request counts toward the request cap, including
 - Add a full-text index on `CodeChunk.search_text` and another on symbol names
 - Add range indexes for exact symbol name lookup
 - Build Lucene queries from extracted terms only, so user text cannot inject query syntax
-- Full-text indexes cannot filter in-index. Over-fetch, then fall back to a repo-scoped scan when too few hits remain
+- Keep full-text search inside one repo. Each full-text index also covers `repo_id`, and every query requires it, so other repos cannot use up the limit. This replaced the planned over-fetch and fallback scan after live tests confirmed it
+- When filtered vector search returns fewer hits than requested, score all of that repo's chunks exactly
 - Move vector search into `app/engine/retrieval/` and keep the I11 check working
 
 **Touch points**: `app/engine/graph/schema.py`, `app/engine/graph/writer.py`, `app/engine/embed/query.py`, `app/engine/retrieval/`
@@ -345,7 +350,7 @@ These are settings. Every model request counts toward the request cap, including
 
 **Tasks**:
 
-- `scope.py`: check repos are `ready` and pin `(repo_id, commit_sha, last_ingested_at)`. Re-check before returning a result, because re-ingest deletes the graph in place
+- `scope.py`: check repos are `ready`, call `require_current_index` from Q1, and pin `(repo_id, commit_sha, last_ingested_at)`. Re-check before returning a result, because re-ingest deletes the graph in place
 - `source.py`: read line ranges and grep. Use a regex engine with a timeout, cap matches, and load source through a bounded cache keyed by the pinned snapshot
 - `search.py`: run symbol, path, keyword, and vector search concurrently. Group chunk hits by owner, fuse with reciprocal rank fusion, and put exact identifier matches first. Down-rank test files unless the query mentions tests. With two repos, search each and merge
 - `graph.py`: breadth-first traversal one level per query, with a visited set, per-node fan-out cap, total node cap, and `exact` edges first. Support a shortest path between two symbols. Never expand through `Repo` or `ExternalModule`
@@ -515,6 +520,7 @@ These are settings. Every model request counts toward the request cap, including
 - A reply to a clarification continues the same investigation from saved notes and evidence. A plan revision produces a complete new plan
 - Store history in a provider-neutral form, so a conversation continues after the provider changes
 - If a repo was re-ingested since the last turn, discard carried evidence and say so
+- Map `StaleIndex` from `require_current_index` to `409`, asking for re-ingest
 - Allow one running query per conversation, enforced in the database
 - Cap concurrent queries. On startup, mark leftover `queued` and `running` queries `failed`
 - Deleting a repo deletes related conversations; put this in shared engine code

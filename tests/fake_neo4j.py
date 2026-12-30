@@ -5,6 +5,9 @@ from typing import Any
 
 _NODE_MERGE = re.compile(r"MERGE \(n:(\w+) \{id: row\.id\}\)")
 _EDGE_MERGE = re.compile(r"MERGE \(a\)-\[r:(\w+)")
+_FULLTEXT = re.compile(r"db\.index\.fulltext\.queryNodes\('(\w+)'")
+_SYMBOL_MATCH = re.compile(r"MATCH \(n:([\w|]+) \{repo_id: \$repo_id, name: \$name\}\)")
+_LUCENE = re.compile(r'\+repo_id:"([^"]+)" \+(\w+):\(([\w ]+)\)')
 
 
 class FakeNeo4jResult:
@@ -78,8 +81,33 @@ class FakeNeo4jSession:
             count = sum(1 for node in self._driver.nodes if node["repo_id"] == repo_id)
             return FakeNeo4jResult([{"count": count}])
 
-        if "queryNodes" in normalized:
+        if normalized.startswith("SHOW INDEXES"):
+            properties = self._driver.vector_index_properties
+            return FakeNeo4jResult([{"properties": properties}] if properties else [])
+
+        if normalized.startswith("DROP INDEX"):
+            self._driver.vector_index_properties = None
+            return FakeNeo4jResult([])
+
+        if "CREATE VECTOR INDEX" in normalized:
+            if self._driver.vector_index_properties is None:
+                self._driver.vector_index_properties = ["embedding", "repo_id"]
+            return FakeNeo4jResult([])
+
+        if "SEARCH c IN" in normalized:
+            limit = min(int(params["limit"]), self._driver.vector_search_cap)
+            return FakeNeo4jResult(self._vector_hits({**params, "limit": limit}))
+
+        if "vector.similarity.cosine" in normalized:
             return FakeNeo4jResult(self._vector_hits(params))
+
+        fulltext = _FULLTEXT.search(normalized)
+        if fulltext is not None:
+            return FakeNeo4jResult(self._text_hits(fulltext.group(1), params))
+
+        symbols = _SYMBOL_MATCH.search(normalized)
+        if symbols is not None:
+            return FakeNeo4jResult(self._named_symbols(symbols.group(1).split("|"), params))
 
         if "MATCH (r:Repo {id: $id})" in normalized:
             return FakeNeo4jResult(
@@ -150,7 +178,7 @@ class FakeNeo4jSession:
     def _vector_hits(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         query = [float(value) for value in params.get("embedding") or []]
         repo_id = str(params["repo_id"])
-        limit = int(params.get("k") or 10)
+        limit = int(params["limit"])
         scored: list[dict[str, Any]] = []
         for node in self._driver.nodes:
             if "CodeChunk" not in node.get("labels", []):
@@ -158,15 +186,54 @@ class FakeNeo4jSession:
             vector = node.get("embedding")
             if not isinstance(vector, list) or len(vector) != len(query):
                 continue
-            scored.append(
-                {
-                    "id": node["id"],
-                    "repo_id": node["repo_id"],
-                    "score": _cosine(query, [float(value) for value in vector]),
-                }
-            )
-        scored.sort(key=lambda row: row["score"], reverse=True)
+            score = _cosine(query, [float(value) for value in vector])
+            scored.append({**_chunk_row(node), "score": score})
+        scored.sort(key=lambda row: (-row["score"], row["id"]))
         return [row for row in scored if row["repo_id"] == repo_id][:limit]
+
+    def _text_hits(self, index_name: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Count matching words. Anything that is not a plain word query fails to parse."""
+        parsed = _LUCENE.fullmatch(params["lucene"])
+        assert parsed is not None, params["lucene"]
+        repo_id, field, words = parsed.groups()
+        shape = _chunk_row if index_name == "code_chunk_text" else _symbol_row
+        hits: list[dict[str, Any]] = []
+        for node in self._driver.nodes:
+            indexed = set(str(node.get(field, "")).lower().split())
+            score = len(indexed & set(words.split()))
+            if score and node["repo_id"] == repo_id:
+                hits.append({**shape(node), "score": float(score)})
+        hits.sort(key=lambda row: (-row["score"], row["id"]))
+        return hits[: int(params["limit"])]
+
+    def _named_symbols(self, labels: list[str], params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [
+            _symbol_row(node)
+            for node in self._driver.nodes
+            if node["labels"][0] in labels
+            and node["repo_id"] == params["repo_id"]
+            and node.get("name") == params["name"]
+        ]
+        rows.sort(key=lambda row: (row["file_path"], row["start_line"] or 0, row["id"]))
+        return rows[: int(params["limit"])]
+
+
+def _chunk_row(node: dict[str, Any]) -> dict[str, Any]:
+    keys = ("id", "repo_id", "file_path", "kind", "start_line", "end_line", "part")
+    return {key: node.get(key) for key in keys}
+
+
+def _symbol_row(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": node["id"],
+        "repo_id": node["repo_id"],
+        "kind": node["labels"][0],
+        "name": node.get("name"),
+        "qualified_name": node.get("qualified_name") or node.get("path"),
+        "file_path": node.get("file_path") or node.get("path"),
+        "start_line": node.get("start_line"),
+        "end_line": node.get("end_line"),
+    }
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -185,6 +252,9 @@ class FakeNeo4jDriver:
         self.statements: list[str] = []
         self.nodes: list[dict[str, Any]] = []
         self.relationships: list[dict[str, Any]] = []
+        self.vector_index_properties: list[str] | None = None
+        # Lower this to mimic filtered vector search returning too few hits.
+        self.vector_search_cap = 1_000_000
 
     def session(self, database: str | None = None) -> FakeNeo4jSession:
         return FakeNeo4jSession(self)

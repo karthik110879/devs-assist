@@ -4,11 +4,11 @@ from neo4j import AsyncDriver
 
 from app.engine.chunk.model import ChunkResult
 from app.engine.graph.nodes import delete_repo_graph
-from app.engine.graph.schema import INDEX_VERSION, repo_node_id, require_driver
+from app.engine.graph.schema import INDEX_VERSION, SYMBOL_LABELS, repo_node_id, require_driver
+from app.engine.graph.terms import expand_text
 from app.engine.resolve.model import ResolveResult
 
 WRITE_BATCH = 500
-SYMBOL_LABELS = ("File", "Class", "Function", "Method")
 EDGE_KINDS = ("DEFINES", "IMPORTS", "INHERITS", "CALLS")
 
 
@@ -96,6 +96,7 @@ def _node_rows(
             "id": symbol.id,
             "repo_id": repo_id,
             "name": symbol.name,
+            "search_name": expand_text(_local_name(symbol.qualified_name)),
         }
         if symbol.kind == "File":
             row["path"] = symbol.file_path
@@ -119,6 +120,11 @@ def _node_rows(
             {"id": module.id, "repo_id": repo_id, "name": module.name}
         )
 
+    owners = {
+        symbol.id: _local_name(symbol.qualified_name)
+        for symbol in resolved.symbols
+        if symbol.kind != "File"
+    }
     rows["CodeChunk"] = [
         {
             "id": chunk.id,
@@ -129,11 +135,19 @@ def _node_rows(
             "end_line": chunk.end_line,
             "part": chunk.part,
             "text": chunk.text,
+            "search_text": expand_text(
+                f"{chunk.file_path} {owners.get(chunk.symbol_id, '')} {chunk.text}"
+            ),
         }
         for chunk in chunked.chunks
         if chunk.repo_id == repo_id
     ]
     return rows
+
+
+def _local_name(qualified_name: str) -> str:
+    """Drop the file path from `path::Class.method`. A File's qualified name is its path."""
+    return qualified_name.partition("::")[2] or qualified_name
 
 
 def _edge_rows(

@@ -11,7 +11,7 @@ Ingest is implemented. Ticket I0 froze the ingest contract below, and the langua
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`.
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`. The source snapshot is collected and masked in `app/engine/source/`. Repo-scoped search lives in `app/engine/retrieval/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
@@ -60,17 +60,34 @@ Rules:
 6. Write the Neo4j graph
 7. Embed `CodeChunk` nodes into Neo4j
 
+Ingest also stores a source snapshot in Postgres, using the same text the parser read.
+
 Per-repo stages: `queued` → `cloning` → `filtering` → `parsing` → `resolving` → `chunking` → `writing_graph` → `embedding` → `ready` | `failed`
 
 Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail. A repo is `ready` only after embeddings are stored.
 
 ### Storage split
 
-- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
+- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, `repo_sources`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected. `repo_sources` holds the text of each parsed file plus supplementary docs and config, such as `README*`, `package.json`, and YAML under `config/`. Secret files are never stored, and values that look like secrets are masked in stored config. Counts are `sources_stored`, `supplementary_stored`, and `supplementary_skipped`.
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
-- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal. Graph write deletes that repo’s existing nodes in batches, then merges Repo, File, Class, Function, Method, ExternalModule, and CodeChunk nodes on those ids. Source text is stored only on `CodeChunk`. Graph write adds `nodes_written` and `relationships_written`. Embedding writes a vector on each `CodeChunk`, adds `embeddings_written`, and marks the repo `ready`. The first embed may download `EMBEDDING_MODEL`.
+- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal. Graph write deletes that repo’s existing nodes in batches, then merges Repo, File, Class, Function, Method, ExternalModule, and CodeChunk nodes on those ids. In Neo4j, source text is stored only on `CodeChunk`. Graph write adds `nodes_written` and `relationships_written`. Embedding writes a vector on each `CodeChunk`, adds `embeddings_written`, and marks the repo `ready`. The first embed may download `EMBEDDING_MODEL`.
 
-See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
+### Search
+
+`app/engine/retrieval/` has the search functions that the query API will use. There is no search endpoint yet. Every function searches one repo.
+
+- `search_chunks_by_vector`: chunks closest to an embedding
+- `search_chunks_by_text`: keyword search over chunk path, owner name, and code
+- `search_symbols`: keyword search over file, class, function, and method names
+- `find_symbols`: exact, case-sensitive name lookup
+
+Keyword search splits `camelCase` and `snake_case`, so `user profile` finds `loadUserProfile`.
+
+The vector index needs Cypher 25 and in-index filtering, which current AuraDB instances support. On startup, an older `code_chunk_embedding` index without the `repo_id` filter is dropped and rebuilt from the stored embeddings.
+
+Each repo records the index version and embedding model it was ingested with. Repos ingested before the latest index version must be ingested again before they can be queried.
+
+See `ticket_file.md` for the ingest tickets and `retrieval_ticket_file.md` for the retrieval tickets. Retrieval work lands on `feature/code-retrieval`.
 
 ## Setup and run
 
@@ -155,11 +172,11 @@ Use the values from your Aura credentials file. Username and database may be `ne
 
 All Neo4j fields except `NEO4J_DATABASE` can stay blank if you are not using AuraDB yet. If URI, username, or password is blank, the app treats Neo4j as not configured.
 
-When Neo4j is connected, startup creates uniqueness constraints on node `id`, `repo_id` indexes, and a cosine vector index on `CodeChunk.embedding`. Graph helpers need a live driver and raise a clear error if Neo4j is not configured.
+When Neo4j is connected, startup creates uniqueness constraints on node `id`, `repo_id` and name indexes, full-text indexes on chunk text and symbol names, and a cosine vector index on `CodeChunk.embedding` filtered by `repo_id`. Graph helpers need a live driver and raise a clear error if Neo4j is not configured.
 
 ### 6. Optional: connect Postgres
 
-Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, and `repo_files`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
+Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, and `repo_sources`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
 
 1. Install and start Postgres locally, or use a hosted Postgres instance.
 2. Create a database and user for this project.
@@ -184,9 +201,11 @@ INGEST_WORKSPACE_DIR=data/workspaces
 INGEST_KEEP_WORKSPACE=false
 INGEST_FILE_MAX_BYTES=1048576
 INGEST_CHUNK_MAX_CHARS=800
+INGEST_SUPPLEMENTARY_FILE_MAX_BYTES=262144
+INGEST_SUPPLEMENTARY_TOTAL_MAX_BYTES=10485760
 ```
 
-A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. A successful clone is kept for later pipeline stages. Files larger than `INGEST_FILE_MAX_BYTES` are skipped during the walk. Chunks longer than `INGEST_CHUNK_MAX_CHARS` are split.
+A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. A successful clone is kept for later pipeline stages. Files larger than `INGEST_FILE_MAX_BYTES` are skipped during the walk. Chunks longer than `INGEST_CHUNK_MAX_CHARS` are split. The two `INGEST_SUPPLEMENTARY_*` settings cap stored docs and config, per file and per repo.
 
 ### 7. Start the server
 
@@ -259,6 +278,14 @@ ruff check
 ```
 
 Health tests use a fake connector. They do not need a real database. Default `pytest` uses fake Postgres, Neo4j, and embedder fixtures. Live ingest is optional and needs configured Neo4j and Postgres; it is not part of the default test run.
+
+Run the live search tests after changing the graph schema or a search query:
+
+```bash
+pytest -m live
+```
+
+They use the Neo4j instance in `.env`, apply the current schema, write about 3,000 temporary nodes under random repo ids, and delete them afterwards.
 
 The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 

@@ -10,7 +10,6 @@ from fake_postgres import FakePostgresPool
 from app.engine.chunk.chunker import chunk_repo
 from app.engine.chunk.model import ChunkResult
 from app.engine.embed.errors import EmbeddingModelError
-from app.engine.embed.query import query_repo_chunks
 from app.engine.embed.stage import run_embed_stage
 from app.engine.graph.nodes import get_repo_index
 from app.engine.graph.schema import INDEX_VERSION
@@ -18,6 +17,7 @@ from app.engine.graph.writer import write_repo_graph
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
 from app.engine.resolve.resolver import resolve_repo
+from app.engine.retrieval.index import search_chunks_by_vector
 from app.engine.store.postgres import (
     create_ingest_job,
     get_job,
@@ -167,7 +167,7 @@ def test_vector_query_returns_only_one_repo() -> None:
 
     query = embedder.embed_texts([chunked[ids["backend"]].chunks[0].text])[0]
     hits = asyncio.run(
-        query_repo_chunks(driver, "neo4j", str(ids["backend"]), query, limit=10)
+        search_chunks_by_vector(driver, "neo4j", str(ids["backend"]), query, limit=10)
     )
     assert hits
     assert {hit["repo_id"] for hit in hits} == {str(ids["backend"])}

@@ -125,6 +125,35 @@ def test_file_and_symbol_nodes_omit_source_text() -> None:
             assert node["index_version"] == INDEX_VERSION
 
 
+def test_search_properties_hold_split_names_and_leave_chunk_text_unchanged() -> None:
+    source = (
+        "class UserPage:\n"
+        "    def loadUserProfile(self):\n"
+        "        return fetch_user(self.id)\n"
+    )
+    parsed = ParseResult(files=[parse_file(str(REPO_A), "app/user_page.py", source, "python")])
+    chunked = chunk_repo(parsed, 800)
+    driver = FakeNeo4jDriver()
+    asyncio.run(
+        write_repo_graph(
+            driver, "neo4j", _repo(REPO_A, "web"), resolve_repo(parsed), chunked, {}
+        )
+    )
+
+    names = {node["name"]: node["search_name"] for node in driver.nodes if "search_name" in node}
+    assert names == {
+        "user_page.py": "app user_page user page py",
+        "UserPage": "UserPage User Page",
+        "loadUserProfile": "UserPage User Page loadUserProfile load User Profile",
+    }
+    chunk = next(node for node in driver.nodes if node.get("kind") == "function")
+    assert chunk["search_text"].startswith(
+        "app user_page user page py UserPage User Page loadUserProfile load User Profile "
+    )
+    assert "fetch_user fetch user" in chunk["search_text"]
+    assert chunk["text"] == next(item.text for item in chunked.chunks if item.id == chunk["id"])
+
+
 def test_missing_driver_raises() -> None:
     resolved, chunked, languages = _graph(REPO_A)
     with pytest.raises(Neo4jUnavailable, match="Neo4j is not configured"):
