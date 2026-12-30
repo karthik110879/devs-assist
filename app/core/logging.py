@@ -12,6 +12,9 @@ request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
 REQUEST_ID_HEADER = "X-Request-ID"
 
+# At DEBUG these log request bodies, which hold prompts and source code.
+_LLM_SDK_LOGGERS = ("google_genai", "google.genai", "openai", "anthropic", "httpx", "httpx2")
+
 
 class RequestIdFilter(logging.Filter):
     def __init__(self, app_name: str) -> None:
@@ -61,3 +64,5 @@ def setup_logging(settings: Settings) -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(settings.log_level.upper())
+    for name in _LLM_SDK_LOGGERS:
+        logging.getLogger(name).setLevel(max(root.level, logging.WARNING))

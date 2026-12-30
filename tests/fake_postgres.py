@@ -30,6 +30,8 @@ class FakePostgresPool:
         self.ingest_job_repos: dict[tuple[UUID, UUID], dict[str, Any]] = {}
         self.repo_files: dict[tuple[UUID, str], dict[str, Any]] = {}
         self.repo_sources: dict[tuple[UUID, str], dict[str, Any]] = {}
+        self.llm_usage: dict[tuple[str, str, str], int] = {}
+        self.today = "today"
 
     def acquire(self) -> FakePostgresPool:
         return self
@@ -167,6 +169,21 @@ class FakePostgresPool:
                 raise ValueError("repo_sources constraint violated")
             self.repo_sources[key] = row
         return "COPY"
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.statements.append(sql)
+        if "INSERT INTO llm_usage" not in sql:
+            raise AssertionError(f"Unhandled SQL in fake pool: {' '.join(sql.split())}")
+        provider, model, limit = args
+        key = (provider, model, self.today)
+        used = self.llm_usage.get(key, 0)
+        if "GREATEST" in sql:
+            self.llm_usage[key] = max(used, limit)
+        elif used >= limit:
+            return None
+        else:
+            self.llm_usage[key] = used + 1
+        return self.llm_usage[key]
 
     async def fetchrow(self, sql: str, *args: object) -> dict[str, Any] | None:
         rows = await self.fetch(sql, *args)

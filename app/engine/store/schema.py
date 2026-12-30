@@ -64,6 +64,16 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (repo_id, path)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS llm_usage (
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        day DATE NOT NULL,
+        requests INTEGER NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (provider, model, day)
+    )
+    """,
 )
 
 

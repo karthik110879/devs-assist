@@ -7,7 +7,7 @@ Ingest is implemented. Ticket I0 froze the ingest contract below, and the langua
 ## Architecture
 
 - `app/core/` — settings, logging, and error responses
-- `app/connectors/` — one module per external service, started and health-checked by the registry
+- `app/connectors/` — one module per external service, started and health-checked by the registry. The language model providers share one connector in `app/connectors/llm/`
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
@@ -190,7 +190,7 @@ When Neo4j is connected, startup creates uniqueness constraints on node `id`, `r
 
 ### 6. Optional: connect Postgres
 
-Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, and `repo_sources`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
+Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, and `repo_sources`. It also holds `llm_usage`, the daily count of language model requests. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
 
 1. Install and start Postgres locally, or use a hosted Postgres instance.
 2. Create a database and user for this project.
@@ -221,7 +221,31 @@ INGEST_SUPPLEMENTARY_TOTAL_MAX_BYTES=10485760
 
 A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. A successful clone is kept for later pipeline stages. Files larger than `INGEST_FILE_MAX_BYTES` are skipped during the walk. Chunks longer than `INGEST_CHUNK_MAX_CHARS` are split. The two `INGEST_SUPPLEMENTARY_*` settings cap stored docs and config, per file and per repo.
 
-### 7. Start the server
+### 7. Optional: set up a language model
+
+The query API will use a language model to answer questions. Nothing calls it yet, apart from the readiness check. Put a key in `.env`:
+
+```env
+LLM_PROVIDER=gemini
+LLM_MODEL=
+GEMINI_API_KEY=your-key
+LLM_REASONING_EFFORT=
+LLM_MAX_OUTPUT_TOKENS=
+LLM_REQUESTS_PER_MINUTE=5
+LLM_REQUESTS_PER_DAY=20
+```
+
+- `LLM_PROVIDER` is `gemini`, `openai`, or `anthropic`. Any other value stops the app at startup. Only the chosen provider's key is used: `GEMINI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`.
+- A blank `LLM_MODEL` means `gemini-4-hydrogen` for Gemini. OpenAI and Anthropic need a model name. For OpenAI, choose a reasoning model.
+- `LLM_REASONING_EFFORT` is `low`, `medium`, `high`, or `xhigh`. Blank uses the model's default.
+- The two request limits default to the Gemini free tier, and `0` turns one off. The minute limit is per app process. The daily count is kept in Postgres and resets at midnight Pacific time. If a daily limit is set and Postgres is unavailable, requests are refused.
+- Rate limits, server errors, and connection failures are tried up to 3 times, and every attempt counts. Timeouts, bad keys, and used-up quotas are not retried.
+
+The readiness check looks up the model's details without generating text. It remembers a success for 5 minutes and a failure for 30 seconds. `ok` means the key and model name work, not that quota is left.
+
+The OpenAI and Anthropic adapters pass the same tests as Gemini against sample responses, but have not been tried with a real key.
+
+### 8. Start the server
 
 From the project folder, with `.venv` activated:
 
@@ -240,7 +264,7 @@ If Neo4j is configured, the log should also include `Neo4j driver created` and `
 
 If port 8000 is already in use, stop the other uvicorn process with `Ctrl+C`, then start again.
 
-### 8. Check that it is running
+### 9. Check that it is running
 
 Open these in a browser, Postman, or curl:
 
@@ -254,7 +278,7 @@ Open these in a browser, Postman, or curl:
 {"status": "ok", "service": "devs-assist"}
 ```
 
-**Ready without database credentials** should return `200` with both connectors `not_configured`:
+**Ready without any credentials** should return `200` with every connector `not_configured`:
 
 ```json
 {
@@ -262,27 +286,30 @@ Open these in a browser, Postman, or curl:
   "service": "devs-assist",
   "checks": {
     "neo4j": {"status": "not_configured", "detail": "not_configured"},
-    "postgres": {"status": "not_configured", "detail": "not_configured"}
+    "postgres": {"status": "not_configured", "detail": "not_configured"},
+    "llm": {"status": "not_configured", "detail": "not_configured"}
   }
 }
 ```
 
-**Ready with working AuraDB and Postgres** should return `200` and `"status": "ok"` for both checks.
+**Ready with working credentials** should return `200` and `"status": "ok"` for each configured connector.
 
-**Ready with bad credentials or an unreachable configured database** returns `503`. The app stays up.
+**Ready with bad credentials or an unreachable configured service** returns `503`. The app stays up.
 
 On `/docs`, expand an endpoint, click **Try it out**, then **Execute**.
 
-### 9. Troubleshooting
+### 10. Troubleshooting
 
 - `Neo4j is not configured` at startup: `.env` was not loaded, or URI, username, or password is blank. Save `.env`, start uvicorn from the project folder, and restart after any `.env` change.
 - Ready returns `not_configured` after you filled `.env`: you are probably hitting an older server process. Stop every uvicorn window, start one server, and call `/ready` again.
 - Ready returns `503` and the log shows `CERTIFICATE_VERIFY_FAILED`: TLS verification failed. Keep `neo4j+s://`, confirm the instance is **Running**, and restart. If a proxy or antivirus still intercepts TLS, set `NEO4J_TLS_CA_FILE` to that interceptor's PEM root certificate.
 - Postgres ready check is `not_configured`: `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, or `POSTGRES_PASSWORD` is blank.
 - Postgres ready check is `failed`: Postgres is not running, or the host, port, database, user, or password is wrong.
+- LLM ready check is `not_configured`: the chosen provider's key is blank, or `LLM_MODEL` is blank for OpenAI or Anthropic.
+- LLM ready check is `failed`: the log shows the status and error code. The key or model name is usually wrong. After a fix, restart the app.
 - `venv` create fails with permission denied: activate the existing `.venv` instead of recreating it, or stop uvicorn first.
 
-The app starts even when Neo4j or Postgres is unset or unreachable. Unconfigured connectors are reported as `not_configured` and do not fail readiness. A configured connector that fails or times out makes readiness return `503`.
+The app starts even when Neo4j, Postgres, or the language model is unset or unreachable. Unconfigured connectors are reported as `not_configured` and do not fail readiness. A configured connector that fails or times out makes readiness return `503`.
 
 ## Tests and lint
 
@@ -300,6 +327,14 @@ pytest -m live
 ```
 
 They use the Neo4j instance in `.env`, apply the current schema, write a few thousand temporary nodes under random repo ids, and delete them afterwards.
+
+After changing a language model adapter, run one tool round trip on the model in `.env`:
+
+```bash
+pytest -m live_llm
+```
+
+This spends at least 2 requests of your quota, so `pytest -m live` leaves it out. It is skipped when no key is set.
 
 ### Retrieval evaluation
 
@@ -326,7 +361,7 @@ The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `
 registry.register(MyConnector(settings))
 ```
 
-The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` or the Neo4j driver through `get_neo4j` in `app/api/deps.py`.
+The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` the Neo4j driver through `get_neo4j`, or the language model through `get_llm` in `app/api/deps.py`.
 
 ## Add a module
 

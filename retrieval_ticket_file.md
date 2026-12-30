@@ -402,6 +402,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q6 – LLM provider factory
 
+**Status**: implemented, except the live Gemini check, which is waiting for a key (`pytest -m live_llm`). OpenAI and Anthropic are unverified live
+
 **Description**: One async chat-with-tools interface over Gemini, OpenAI, and Anthropic.
 
 **Layout** in `app/connectors/llm/`. The shared types live here because connectors cannot import the engine.
