@@ -24,9 +24,9 @@ from app.connectors.llm.base import (
     UserMessage,
 )
 from app.engine.agent import (
+    Answer,
     Budget,
     Clarification,
-    Draft,
     Investigation,
     InvestigationFailed,
     Step,
@@ -35,7 +35,8 @@ from app.engine.agent import (
     tools,
 )
 from app.engine.agent.context import build_restart
-from app.engine.agent.loop import CALLS_PER_TURN
+from app.engine.agent.loop import CALLS_PER_TURN, NOT_REVIEWED
+from app.engine.agent.review import MAX_CODE_CHARS, SUBMIT_REVIEW
 
 QUESTION = "How is a job published?"
 RAILS = {**fixture_files("rails_app"), "README.md": "# Board\n\nHow to publish a job.\n"}
@@ -44,12 +45,21 @@ SUBMIT = tool_reply(("submit_answer", ANSWER))
 CHOICE = {"question": "Which job?", "options": ["The model", "The background job"]}
 READ = tool_reply(("read_code", {"symbols": ["Job"]}))
 NOTES = tool_reply(("update_notes", {"todo": ["check mailers"], "findings": ["Job tracks [E1]"]}))
+GREP = tool_reply(("grep_code", {"pattern": "kafka"}))
+NOT_FOUND = tool_reply(
+    ("submit_answer", {"kind": "not_found", "answer": "No Kafka here", "confidence": "high"})
+)
 Script = ModelReply | LLMError | Callable[[], Awaitable[ModelReply]]
 
 
 def _toolbox(*names: str) -> Toolbox:
     world = World()
-    return world.toolbox(*[asyncio.run(world.add(name, RAILS)) for name in names or ("shop",)])
+    return world.toolbox(
+        *[
+            asyncio.run(world.add(name, RAILS, f"https://github.com/acme/{name}.git"))
+            for name in names or ("shop",)
+        ]
+    )
 
 
 def _start(*script: Script, question: str = QUESTION, **options: Any) -> Investigation:
@@ -72,7 +82,12 @@ def _note(investigation: Investigation, request: int = -1) -> str:
     return message.text if isinstance(message, UserMessage) else message.note
 
 
-def _run(investigation: Investigation) -> Draft | Clarification:
+def _parts(ending: Answer | Clarification) -> tuple[Any, ...]:
+    assert isinstance(ending, Answer)
+    return ending.kind, ending.text, ending.confidence, ending.limitations, ending.stop_reason
+
+
+def _run(investigation: Investigation) -> Answer | Clarification:
     ending = asyncio.run(investigation.run())
     _check_conversation(investigation)
     return ending
@@ -80,7 +95,7 @@ def _run(investigation: Investigation) -> Draft | Clarification:
 
 def _check_conversation(investigation: Investigation) -> None:
     """What every provider requires of a conversation, whatever happened in it."""
-    requests = _requests(investigation)
+    requests = [item for item in _requests(investigation) if item[0] != prompts.REVIEW_SYSTEM]
     for system, messages, definitions in requests:
         assert (system, definitions) == (requests[0][0], requests[0][2])
         assert isinstance(messages[0], UserMessage)
@@ -108,7 +123,11 @@ def test_research_then_answer() -> None:
     investigation = _start(READ, SUBMIT, on_step=seen.append)
     ending = _run(investigation)
 
-    assert ending == Draft("answer", "Job tracks it [E1]", "high")
+    assert _parts(ending) == ("answer", "Job tracks it [1]", "high", (), "answered")
+    (citation,) = ending.citations
+    shown = investigation.toolbox.evidence.get("E1")
+    assert (citation.path, citation.start_line) == (shown.path, shown.start_line)
+    assert citation.url.startswith(f"https://github.com/acme/shop/blob/abc123/{shown.path}#L")
     assert investigation.usage.turns == 2 and investigation.usage.tool_calls == 1
     assert (investigation.usage.input_tokens, investigation.usage.output_tokens) == (20, 10)
     assert seen == investigation.steps
@@ -130,8 +149,9 @@ def test_not_found_keeps_its_limitations() -> None:
         "confidence": "medium",
         "limitations": "YAML was not checked",
     }
-    ending = _run(_start(tool_reply(("submit_answer", given))))
-    assert ending == Draft("not_found", "No Kafka here", "medium", ("YAML was not checked",))
+    ending = _run(_start(GREP, tool_reply(("submit_answer", given))))
+    expected = ("not_found", "No Kafka here", "medium", ("YAML was not checked",), "answered")
+    assert _parts(ending) == expected
 
 
 def test_asking_the_user_ends_the_run() -> None:
@@ -144,7 +164,7 @@ def test_asking_can_be_switched_off() -> None:
     investigation = _start(
         tool_reply(("ask_user", {"questions": [CHOICE]})), SUBMIT, allow_clarification=False
     )
-    assert isinstance(_run(investigation), Draft)
+    assert isinstance(_run(investigation), Answer)
     system, _, definitions = _requests(investigation)[0]
     assert "ask_user" not in {tool.name for tool in definitions}
     assert "You cannot ask the user" in system and "ask_user" not in system
@@ -153,7 +173,7 @@ def test_asking_can_be_switched_off() -> None:
 
 def test_an_answer_beside_other_calls_wins() -> None:
     investigation = _start(tool_reply(("grep_code", {"pattern": "Job"}), ("submit_answer", ANSWER)))
-    assert _run(investigation) == Draft("answer", "Job tracks it [E1]", "high")
+    assert _run(investigation).text == "Job tracks it [1]"
     assert investigation.usage.tool_calls == 0
     assert "grep_code" not in {step.tool for step in investigation.steps}
 
@@ -163,7 +183,7 @@ def test_an_invalid_answer_is_sent_back_while_other_calls_run() -> None:
     investigation = _start(
         tool_reply(("submit_answer", bad), ("grep_code", {"pattern": "Job"})), SUBMIT
     )
-    assert isinstance(_run(investigation), Draft)
+    assert isinstance(_run(investigation), Answer)
     refused, found = _last_message(investigation).results
     assert refused.is_error and "confidence: " in refused.content
     assert not found.is_error
@@ -172,7 +192,7 @@ def test_an_invalid_answer_is_sent_back_while_other_calls_run() -> None:
 def test_plain_text_is_asked_for_once_then_kept() -> None:
     investigation = _start(text_reply("First try"), READ, text_reply("Job tracks it [E1]"))
     ending = _run(investigation)
-    assert ending == Draft("answer", "Job tracks it [E1]", "low")
+    assert _parts(ending) == ("answer", "Job tracks it [1]", "low", (), "answered")
     assert prompts.ASK_FOR_SUBMISSION in _note(investigation, 1)
     assert _requests(investigation)[1][1][1].text == "First try"
 
@@ -191,6 +211,237 @@ def test_unusable_replies_are_dropped(changes: dict[str, Any], expected: str) ->
     assert _run(investigation).stop_reason == "answered"
     assert expected in _note(investigation)
     assert not any(isinstance(item, AssistantMessage) for item in _requests(investigation)[1][1])
+
+
+# --- Checks ---
+
+
+def _submit(text: str = "Job tracks it [E1]", **more: Any) -> ModelReply:
+    return tool_reply(("submit_answer", {**ANSWER, "answer": text, **more}))
+
+
+def test_an_invented_citation_is_sent_back() -> None:
+    investigation = _start(_submit("Job tracks it [E999]"), SUBMIT)
+    assert _parts(_run(investigation)) == ("answer", "Job tracks it [1]", "high", (), "answered")
+    (result,) = _last_message(investigation).results
+    assert result.is_error and "E999 does not exist" in result.content
+    assert "submit_answer again" in result.content
+
+
+def test_an_invented_citation_never_reaches_the_answer() -> None:
+    invented = _submit("Job tracks it [E1] and mails [E999]")
+    investigation = _start(invented, invented, invented)
+    ending = _run(investigation)
+    # Two corrections are asked for, then the answer is repaired.
+    assert investigation.usage.turns == 3
+    assert ending.text == "Job tracks it [1] and mails" and len(ending.citations) == 1
+    assert ending.confidence == "medium" and "Some citations" in ending.limitations[0]
+
+
+def test_the_last_request_is_repaired_at_once() -> None:
+    ending = _run(_start(_submit("Job tracks it [E999]"), budget={"requests": 1}))
+    assert ending.text == "Job tracks it" and ending.citations == ()
+    assert ending.confidence == "low" and ending.stop_reason == "budget_exhausted"
+
+
+def test_not_found_needs_a_second_kind_of_search() -> None:
+    investigation = _start(NOT_FOUND, GREP, NOT_FOUND)
+    assert _parts(_run(investigation)) == ("not_found", "No Kafka here", "high", (), "answered")
+    assert prompts.SEARCH_MORE in _last_message(investigation, 1).results[0].content
+
+
+def test_a_failed_search_does_not_count() -> None:
+    failed = tool_reply(("find_symbol", {}))
+    investigation = _start(failed, NOT_FOUND, GREP, NOT_FOUND)
+    assert _run(investigation).confidence == "high"
+    assert investigation.usage.turns == 4
+
+
+def test_not_found_without_time_for_another_search() -> None:
+    ending = _run(_start(NOT_FOUND, budget={"requests": 1}))
+    assert ending.kind == "not_found" and ending.confidence == "low"
+    assert ending.limitations == ("Only one way of searching was tried.",)
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        LLMUnavailable("fake"),
+        _with(text_reply(""), finish_reason="blocked"),
+        text_reply("I already answered"),
+        _with(text_reply("Job tra"), finish_reason="truncated"),
+        READ,
+    ],
+    ids=["outage", "blocked", "plain text", "cut off", "research"],
+)
+def test_the_sent_back_answer_is_kept_if_no_better_one_follows(last: Script) -> None:
+    first = _submit("Job tracks it [E1] and mails [E999]")
+    ending = _run(_start(first, last, budget={"requests": 2}))
+    assert ending.text == "Job tracks it [1] and mails" and ending.confidence == "medium"
+    assert ending.stop_reason == "budget_exhausted"
+
+
+def test_the_sent_back_answer_is_kept_when_time_runs_out() -> None:
+    first = _submit("Job tracks it [E1] and mails [E999]")
+    ending = _run(_start(first, _never, _never, budget={"seconds": 0.9}))
+    assert ending.text == "Job tracks it [1] and mails"
+
+
+def test_a_model_that_never_replies_is_a_failure() -> None:
+    investigation = _start(_never, _never, budget={"seconds": 0.6})
+    with pytest.raises(InvestigationFailed, match="did not reply in time"):
+        asyncio.run(investigation.run())
+
+
+def test_a_flow_across_two_repos() -> None:
+    investigation = _start(SUBMIT, toolbox=_toolbox("api", "web"))
+    toolbox = investigation.toolbox
+    api, web = (repo for repo in toolbox.aliases)
+    one = toolbox.evidence.add(api, "app/models/job.rb", 1, 2).id
+    two = toolbox.evidence.add(web, "app/models/job.rb", 1, 2).id
+    step = {"description": "It runs", "basis": "code"}
+    split = [{**step, "evidence": [one]}, {**step, "evidence": [two]}]
+    joined = [split[0], {**step, "evidence": [one, two], "basis": "inferred"}]
+    investigation._model = FakeChatModel(  # type: ignore[assignment]
+        _submit(f"Yes [{one}]", flow=split), _submit(f"Yes [{one}]", flow=joined)
+    )
+    ending = _run(investigation)
+    assert "moves between api and web" in _last_message(investigation).results[0].content
+    assert [item.basis for item in ending.flow] == ["code", "inferred"]
+    assert {item.repo_id for item in ending.citations} == {api.repo_id, web.repo_id}
+
+
+# --- Review ---
+
+FLOW = [{"description": "Job tracks it", "evidence": ["E1"], "basis": "code"}]
+CLEAN = tool_reply(("submit_review", {"unsupported": [], "gaps": []}))
+CLAIM = {"claim": "Job sends mail [E1]", "reason": "E1 shows no mail"}
+FINDINGS = tool_reply(("submit_review", {"unsupported": [CLAIM], "gaps": ["What fails"]}))
+FLOW_ANSWER = _submit("Job sends mail [E1]", flow=FLOW)
+REVIEWED = {"requests": 12, "review_rounds": 1}
+
+
+def _reviews(investigation: Investigation) -> list[Any]:
+    return [item for item in _requests(investigation) if item[0] == prompts.REVIEW_SYSTEM]
+
+
+def test_a_supported_answer_passes_the_review() -> None:
+    investigation = _start(FLOW_ANSWER, CLEAN, budget=REVIEWED)
+    assert _parts(_run(investigation)) == ("answer", "Job sends mail [1]", "high", (), "answered")
+    ((_, messages, definitions),) = _reviews(investigation)
+    assert definitions == [SUBMIT_REVIEW] and len(messages) == 1
+    text = messages[0].text
+    shown = investigation.toolbox.evidence.get("E1")
+    assert QUESTION in text and "Job sends mail [E1]" in text and "1. Job tracks it [E1]" in text
+    assert f"E1 {shown.path}:{shown.start_line}-{shown.end_line}\n" in text
+    # The research stays out of the review.
+    assert "Starting context" not in text and "## " not in text
+    assert investigation.usage.turns == 2 and investigation.usage.input_tokens == 20
+
+
+def test_an_unsupported_claim_starts_another_round() -> None:
+    better = _submit("Job tracks it [E1]", flow=FLOW)
+    investigation = _start(FLOW_ANSWER, FINDINGS, READ, better, budget=REVIEWED)
+    ending = _run(investigation)
+    assert _parts(ending) == ("answer", "Job tracks it [1]", "high", (), "answered")
+    (result,) = _last_message(investigation, 2).results
+    assert result.is_error and prompts.REVIEW_REJECTED in result.content
+    assert "Not supported: Job sends mail [E1] (E1 shows no mail)" in result.content
+    assert "Not answered: What fails" in result.content
+    assert investigation.steps[-1].tool == "read_code"
+    # One round was allowed, so the new answer is not reviewed.
+    assert len(_reviews(investigation)) == 1 and investigation.usage.turns == 4
+
+
+UNCONFIRMED = (
+    "The cited code does not confirm this: Job sends mail",
+    "Not answered: What fails",
+)
+
+
+def test_an_unchanged_answer_keeps_the_findings() -> None:
+    budget = {"requests": 12, "review_rounds": 2}
+    investigation = _start(FLOW_ANSWER, FINDINGS, FLOW_ANSWER, budget=budget)
+    ending = _run(investigation)
+    assert ending.confidence == "medium" and ending.limitations == UNCONFIRMED
+    assert len(_reviews(investigation)) == 1
+
+
+def test_a_failure_after_the_review_keeps_the_findings() -> None:
+    ending = _run(_start(FLOW_ANSWER, FINDINGS, LLMUnavailable("fake"), budget=REVIEWED))
+    assert ending.confidence == "medium" and ending.limitations == UNCONFIRMED
+    assert ending.stop_reason == "answered"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        LLMUnavailable("fake"),
+        LLMQuotaExhausted("fake", daily=True),
+        text_reply("Looks good"),
+        tool_reply(("submit_review", {})),
+        _with(CLEAN, finish_reason="truncated"),
+        _with(text_reply(""), finish_reason="blocked"),
+    ],
+    ids=["outage", "quota", "plain text", "empty", "cut off", "blocked"],
+)
+def test_a_review_that_fails_is_not_an_approval(reply: Script) -> None:
+    ending = _run(_start(FLOW_ANSWER, reply, budget=REVIEWED))
+    assert ending.text == "Job sends mail [1]" and ending.confidence == "medium"
+    assert ending.limitations == (NOT_REVIEWED,)
+
+
+def test_a_slow_review_leaves_the_answer() -> None:
+    ending = _run(_start(FLOW_ANSWER, _never, budget={**REVIEWED, "seconds": 0.9}))
+    assert ending.limitations == (NOT_REVIEWED,)
+
+
+@pytest.mark.parametrize(
+    ("answer", "budget"),
+    [
+        (FLOW_ANSWER, {"requests": 12}),
+        (FLOW_ANSWER, {"requests": 2, "review_rounds": 1}),
+        (SUBMIT, REVIEWED),
+    ],
+    ids=["no rounds", "no request for a correction", "simple answer"],
+)
+def test_when_there_is_no_review(answer: ModelReply, budget: dict[str, int]) -> None:
+    investigation = _start(answer, budget=budget)
+    assert _run(investigation).confidence == "high"
+    assert _reviews(investigation) == []
+
+
+@pytest.mark.parametrize("more", [{"confidence": "low"}, {"answer": "several"}])
+def test_other_answers_that_are_reviewed(more: dict[str, str]) -> None:
+    investigation = _start(budget=REVIEWED)
+    repo = next(iter(investigation.toolbox.aliases))
+    files = ("app/models/job.rb", "app/services/notifier.rb")
+    one, two = (investigation.toolbox.evidence.add(repo, path, 1, 2).id for path in files)
+    text = f"Yes [{one}] [{two}]" if "answer" in more else f"Yes [{one}]"
+    changes = {} if "answer" in more else more
+    investigation._model = FakeChatModel(  # type: ignore[assignment]
+        _submit(text, **changes), CLEAN
+    )
+    _run(investigation)
+    assert len(_reviews(investigation)) == 1
+
+
+def test_long_code_is_marked_as_not_shown() -> None:
+    world = World()
+    files = {**RAILS, "big.py": "x = 1  # filler filler filler\n" * (MAX_CODE_CHARS // 25)}
+    investigation = _start(toolbox=world.toolbox(asyncio.run(world.add("shop", files))))
+    toolbox = investigation.toolbox
+    found = toolbox.evidence.add(next(iter(toolbox.aliases)), "big.py", 1, MAX_CODE_CHARS // 25)
+    investigation = _start(
+        _submit(f"Yes [{found.id}] and [{found.id}:2-3]", confidence="low"),
+        CLEAN,
+        toolbox=toolbox,
+        budget=REVIEWED,
+    )
+    _run(investigation)
+    text = _reviews(investigation)[0][1][0].text
+    assert f"{found.id} big.py:1-{MAX_CODE_CHARS // 25} (lines not shown)" in text
+    assert f"{found.id}:2-3 big.py:2-3\n2| x = 1" in text and len(text) < MAX_CODE_CHARS
 
 
 # --- Tool calls ---
@@ -253,7 +504,7 @@ def test_too_many_calls_in_one_turn() -> None:
 def test_the_last_request_is_for_the_answer() -> None:
     investigation = _start(READ, SUBMIT, budget={"requests": 2})
     ending = _run(investigation)
-    assert ending == Draft("answer", "Job tracks it [E1]", "high", (), "budget_exhausted")
+    assert _parts(ending) == ("answer", "Job tracks it [1]", "high", (), "budget_exhausted")
     assert "the request limit is reached" in _note(investigation)
     assert "requests left" not in _note(investigation)
 
@@ -261,8 +512,8 @@ def test_the_last_request_is_for_the_answer() -> None:
 def test_research_on_the_last_request_is_refused_and_notes_are_used() -> None:
     investigation = _start(NOTES, READ, budget={"requests": 2})
     ending = _run(investigation)
-    assert isinstance(ending, Draft)
-    assert "Job tracks [E1]" in ending.text and ending.confidence == "low"
+    assert isinstance(ending, Answer) and len(ending.citations) == 1
+    assert "Job tracks [1]" in ending.text and ending.confidence == "low"
     assert ending.limitations == (
         "No complete answer: the request limit is reached.",
         "check mailers",
@@ -272,7 +523,7 @@ def test_research_on_the_last_request_is_refused_and_notes_are_used() -> None:
 
 def test_without_notes_the_ending_says_so() -> None:
     ending = _run(_start(READ, budget={"requests": 1}))
-    assert isinstance(ending, Draft) and "no findings were saved" in ending.text
+    assert isinstance(ending, Answer) and "no findings were saved" in ending.text
 
 
 @pytest.mark.parametrize(
@@ -280,13 +531,13 @@ def test_without_notes_the_ending_says_so() -> None:
     [
         (text_reply("From text"), "From text"),
         (_with(text_reply("From cut te"), finish_reason="truncated"), "From cut te"),
-        (tool_reply(("submit_answer", {**ANSWER, "confidence": "sure"})), "Job tracks it [E1]"),
+        (tool_reply(("submit_answer", {**ANSWER, "confidence": "sure"})), "Job tracks it [1]"),
     ],
     ids=["plain text", "cut off", "wrong shape"],
 )
 def test_the_last_reply_is_kept_even_if_it_is_not_valid(reply: ModelReply, text: str) -> None:
     ending = _run(_start(reply, budget={"requests": 1}))
-    assert isinstance(ending, Draft)
+    assert isinstance(ending, Answer)
     assert (ending.text, ending.confidence, ending.stop_reason) == (text, "low", "budget_exhausted")
 
 
@@ -329,7 +580,7 @@ def test_a_slow_request_is_stopped_in_time_for_the_answer() -> None:
 def test_a_slow_answer_falls_back_to_the_notes() -> None:
     investigation = _start(NOTES, _never, _never, budget={"seconds": 0.9})
     ending = _run(investigation)
-    assert isinstance(ending, Draft) and "Job tracks [E1]" in ending.text
+    assert isinstance(ending, Answer) and "Job tracks [1]" in ending.text
 
 
 def test_slow_tools_are_stopped_and_finished_ones_kept(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -444,9 +695,9 @@ def test_focus_paths_come_first_and_unknown_ones_are_reported() -> None:
 
 @pytest.mark.parametrize("question", ["???", "job " * 1_000])
 def test_unusual_questions_still_start(question: str) -> None:
-    investigation = _start(SUBMIT, question=question)
+    investigation = _start(READ, SUBMIT, question=question)
     assert _run(investigation).stop_reason == "answered"
-    assert question.strip() in _note(investigation)
+    assert question.strip() in _note(investigation, 0)
 
 
 def test_an_unreadable_repo_spends_no_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,6 +781,8 @@ def test_cancel_during_tool_calls_stops_them(monkeypatch: pytest.MonkeyPatch) ->
 def test_logs_hold_only_numbers(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger="app"):
         _run(_start(NOTES, READ, SUBMIT))
+        _run(_start(_submit("mailers [E999]"), FLOW_ANSWER, FINDINGS, SUBMIT, budget=REVIEWED))
     assert "Investigation ended: answered after 3 requests" in caplog.text
-    for private in ("published", "tracks", "Trackable", "mailers", "You answer questions"):
+    assert "Answer sent back with 2 points" in caplog.text
+    for private in ("published", "tracks", "Trackable", "mail", "What fails", "E999", "You answer"):
         assert private not in caplog.text

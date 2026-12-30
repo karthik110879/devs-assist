@@ -74,13 +74,13 @@ class World:
             **self.search_options,
         )
 
-    async def add(self, name: str, files: dict[str, str]) -> PinnedRepo:
+    async def add(self, name: str, files: dict[str, str], git_url: str = "") -> PinnedRepo:
         repo_id = uuid4()
         now = datetime.now(UTC)
         row = {
             "repo_id": repo_id,
             "name": name,
-            "git_url": f"https://example.com/{name}.git",
+            "git_url": git_url or f"https://example.com/{name}.git",
             "branch": "",
             "commit_sha": "abc123",
             "status": "ready",
@@ -92,7 +92,7 @@ class World:
         self.pool.repositories[repo_id] = row
         await self._write_sources(repo_id, files)
         await self._write_graph(row, files)
-        return PinnedRepo(repo_id, name, row["commit_sha"], now)
+        return PinnedRepo(repo_id, name, row["commit_sha"], now, row["git_url"])
 
     async def _write_sources(self, repo_id: UUID, files: dict[str, str]) -> None:
         sources = []
@@ -108,9 +108,7 @@ class World:
             files=[parse_file(repo_id, path, files[path], code[path]) for path in code]
         )
         chunked = chunk_repo(parsed, 800)
-        await write_repo_graph(
-            self.driver, self.database, row, resolve_repo(parsed), chunked, code
-        )
+        await write_repo_graph(self.driver, self.database, row, resolve_repo(parsed), chunked, code)
         vectors = self.embedder.embed_texts([chunk.text for chunk in chunked.chunks])
         rows = [
             {"id": chunk.id, "embedding": vector}

@@ -9,7 +9,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from app.engine.agent.evidence import EvidenceRegistry
+from app.engine.agent.evidence import EvidenceRegistry, Shown
 from app.engine.retrieval.graph import GraphEdge, GraphNode, GraphPath, GraphWalk
 from app.engine.retrieval.overview import RepoOverview
 from app.engine.retrieval.references import Reference, ReferenceList
@@ -99,10 +99,16 @@ class Page:
         self._notes.append(f"Note: {clip(text, MAX_NOTE_CHARS)}")
 
     def cite(
-        self, repo: PinnedRepo, path: str, start: int, end: int, symbol: str | None = None
+        self,
+        repo: PinnedRepo,
+        path: str,
+        start: int,
+        end: int,
+        symbol: str | None = None,
+        shown: Shown = "code",
     ) -> str:
         before = len(self._evidence)
-        found = self._evidence.add(repo, path, start, end, symbol)
+        found = self._evidence.add(repo, path, start, end, symbol, shown)
         self.new_evidence += len(self._evidence) - before
         self.cited[found.id] = None
         return found.id
@@ -124,11 +130,9 @@ class Page:
     ) -> int:
         """Add numbered lines under one evidence id. Return how many of them fit."""
         place = self.place(repo, path)
-        width = len(str(start + len(lines)))
         room = self._room - len(place) - len(about) - 40
         shown: list[str] = []
-        for number, line in enumerate(lines, start=start):
-            text = f"{number:>{width}}| {_source(line, MAX_LINE_CHARS)}"
+        for text in number_lines(start, lines):
             room -= len(text) + 1
             if room < 0:
                 break
@@ -150,13 +154,22 @@ class Page:
         line: int,
         text: str,
         symbol: str | None = None,
+        shown: Shown = "code",
     ) -> bool:
         """Add one source line after our own text, as `before E4 12| source`."""
-        shown = _source(text, MAX_INLINE_CHARS)
-        if len(before) + len(shown) + 30 >= self._room:
+        source = _source(text, MAX_INLINE_CHARS)
+        if len(before) + len(source) + 30 >= self._room:
             return False
-        evidence_id = self.cite(repo, path, line, line, symbol)
-        return self.add(f"{before}{evidence_id} {line}| {shown}")
+        evidence_id = self.cite(repo, path, line, line, symbol, shown)
+        return self.add(f"{before}{evidence_id} {line}| {source}")
+
+
+def number_lines(start: int, lines: Sequence[str]) -> list[str]:
+    width = len(str(start + len(lines)))
+    return [
+        f"{number:>{width}}| {_source(line, MAX_LINE_CHARS)}"
+        for number, line in enumerate(lines, start=start)
+    ]
 
 
 def _source(line: str, limit: int) -> str:
@@ -327,7 +340,9 @@ def render_references(page: Page, repo: PinnedRepo, name: str, found: ReferenceL
             origin = item.origin
             page.add(_ORIGINS[origin])
         before = f"  {_reference_label(item, name)}  "
-        if not page.add_line(before, repo, item.path, item.line, item.text, item.symbol):
+        # A text match is only a line of source, as in grep. It proves no link.
+        shown = "code" if item.origin == "text" else item.origin
+        if not page.add_line(before, repo, item.path, item.line, item.text, item.symbol, shown):
             rest = len(found.references) - position
             page.note(f"{rest} references did not fit. Use grep_code with a path to see them.")
             return position
@@ -488,7 +503,9 @@ def _add_row(
     if source is None:
         return page.add(before)
     path, line, text, symbol = source
-    return page.add_line(f"{before}  ", repo, path, line, text, symbol)
+    is_exact = row.link is not None and row.link.edge.resolution == "exact"
+    shown = "graph_exact" if is_exact else "graph_heuristic"
+    return page.add_line(f"{before}  ", repo, path, line, text, symbol, shown)
 
 
 def _row_parts(

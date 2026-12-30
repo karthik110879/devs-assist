@@ -32,6 +32,7 @@ class PinnedRepo:
     name: str
     commit_sha: str | None
     last_ingested_at: datetime | None
+    git_url: str
 
     @property
     def graph_id(self) -> str:
@@ -57,7 +58,9 @@ async def open_scope(
             raise RepoNotReady(f"Repository {row['name']} is not ready; its ingest must finish")
         await require_current_index(driver, database, str(repo_id), embedding_model)
         repos.append(
-            PinnedRepo(repo_id, row["name"], row["commit_sha"], row["last_ingested_at"])
+            PinnedRepo(
+                repo_id, row["name"], row["commit_sha"], row["last_ingested_at"], row["git_url"]
+            )
         )
     return tuple(repos)
 

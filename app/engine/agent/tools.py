@@ -271,12 +271,12 @@ class Toolbox:
         embedder: Embedder | None = None,
     ) -> None:
         self.evidence = EvidenceRegistry()
+        self.reader = reader
         self.notes = Notes()
         self._repos = {alias: repo for alias, repo in zip(_aliases(repos), repos, strict=True)}
         self.aliases: Mapping[PinnedRepo, str] = {
             repo: alias for alias, repo in self._repos.items()
         }
-        self._reader = reader
         self._pool = pool
         self._driver = driver
         self._database = database
@@ -466,9 +466,9 @@ class Toolbox:
         (repo,) = repos
         await self._count_files(repos, arguments.directory)
         overview = await repo_overview(
-            self._reader, self._pool, self._driver, self._database, repo, arguments.directory
+            self.reader, self._pool, self._driver, self._database, repo, arguments.directory
         )
-        catalog = await self._reader.catalog(repo)
+        catalog = await self.reader.catalog(repo)
         render_overview(page, overview, {path: item.line_count for path, item in catalog.items()})
         return f"Looked at the structure of {arguments.directory or repo.name}"
 
@@ -480,7 +480,7 @@ class Toolbox:
         if arguments.offset >= total:
             raise ToolInputError(f"offset: only {total} files match")
         listing = await list_files(
-            self._reader, repo, arguments.pattern, offset=arguments.offset, limit=FILES_PER_PAGE
+            self.reader, repo, arguments.pattern, offset=arguments.offset, limit=FILES_PER_PAGE
         )
         shown = render_files(page, listing, arguments.offset)
         return f"Listed {shown} of {total} files in {arguments.pattern or repo.name}"
@@ -492,7 +492,7 @@ class Toolbox:
             raise ToolInputError("query: there is no searchable word in it")
         total = await self._count_files(repos, arguments.path)
         found = await hybrid_search(
-            self._reader,
+            self.reader,
             self._driver,
             self._database,
             repos,
@@ -518,7 +518,7 @@ class Toolbox:
         (repo,) = repos
         total = await self._count_files(repos, arguments.path)
         found = await grep(
-            self._reader,
+            self.reader,
             self._driver,
             self._database,
             repo,
@@ -552,7 +552,7 @@ class Toolbox:
             limit=SYMBOL_MATCHES + 1,
         )
         shown = matches[:SYMBOL_MATCHES]
-        texts = await self._reader.load(repo, [match.path for match in shown])
+        texts = await self.reader.load(repo, [match.path for match in shown])
         if not shown:
             page.add(f"No symbol has this name or a similar one in {repo.name}")
             page.note("Try grep_code. Docs, config, and generated methods have no symbols.")
@@ -578,7 +578,7 @@ class Toolbox:
             if lines_left < 1:
                 break
             try:
-                part = await read_lines(self._reader, repo, path, start, end, max_lines=lines_left)
+                part = await read_lines(self.reader, repo, path, start, end, max_lines=lines_left)
             except ValueError as error:
                 raise ToolInputError(safe_name(error)) from None
             found.append(part)
@@ -654,7 +654,7 @@ class Toolbox:
         (repo,) = repos
         (match,) = await self._resolve_all(repo, [arguments.symbol])
         found = await find_references(
-            self._reader, self._driver, self._database, repo, match.name, limit=REFERENCES
+            self.reader, self._driver, self._database, repo, match.name, limit=REFERENCES
         )
         count = f"{len(found.references)}{' or more' if found.truncated else ''}"
         page.add(f"{count} uses of {safe_name(match.name)}")
@@ -673,7 +673,7 @@ class Toolbox:
 
     async def _count_files(self, repos: Sequence[PinnedRepo], path: str | None) -> int:
         """Count the files a path filter leaves. None is an error, so a typo is not an absence."""
-        catalogs = [await self._reader.catalog(repo) for repo in repos]
+        catalogs = [await self.reader.catalog(repo) for repo in repos]
         total = sum(len(select_paths(catalog, path)) for catalog in catalogs)
         if path is not None and not total:
             raise ToolInputError(
@@ -699,7 +699,7 @@ class Toolbox:
                 f"{shown} is the name of {len(exact)} symbols. Use one of these full names: "
                 f"{name_list((match.name for match in exact), 10)}"
             )
-        if name in await self._reader.catalog(repo):
+        if name in await self.reader.catalog(repo):
             raise ToolInputError(f"{shown} has no links in the graph. Use read_code or grep_code.")
         similar = name_list(match.name for match in matches)
         hint = f"Similar names: {similar}" if matches else "Try search_code or grep_code."
@@ -709,7 +709,7 @@ class Toolbox:
         self, repo: PinnedRepo, names: Sequence[str]
     ) -> list[tuple[str, str | None, int, int | None]]:
         """Turn symbols into (path, symbol, first line, last line)."""
-        catalog = await self._reader.catalog(repo)
+        catalog = await self.reader.catalog(repo)
         ranges: dict[str, tuple[str, str | None, int, int | None]] = {}
         for name in names:
             if name in catalog:
@@ -723,7 +723,7 @@ class Toolbox:
         return list(ranges.values())
 
     async def _texts(self, repo: PinnedRepo, nodes: Sequence[GraphNode]) -> dict[str, SourceText]:
-        return await self._reader.load(repo, [node.path for node in nodes if node.path])
+        return await self.reader.load(repo, [node.path for node in nodes if node.path])
 
 
 def _aliases(repos: Sequence[PinnedRepo]) -> list[str]:

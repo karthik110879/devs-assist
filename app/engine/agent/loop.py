@@ -3,8 +3,8 @@
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, NoReturn
 
 from app.connectors.llm.base import (
     ChatModel,
@@ -18,6 +18,7 @@ from app.connectors.llm.base import (
     LLMUsageUnavailable,
     Message,
     ModelReply,
+    Tool,
     ToolCall,
     ToolResult,
     ToolResultsMessage,
@@ -27,15 +28,21 @@ from app.engine.agent import prompts
 from app.engine.agent.answer import (
     ASK_USER,
     SUBMIT_ANSWER,
+    Answer,
     Clarification,
     Draft,
+    FlowStepArguments,
     StopReason,
+    one_lower,
     read_answer,
     read_questions,
     text_draft,
+    weaken,
 )
 from app.engine.agent.arguments import ToolInputError
+from app.engine.agent.citations import ground
 from app.engine.agent.context import SeedError, build_restart, build_seed, estimate_tokens
+from app.engine.agent.review import SUBMIT_REVIEW, Review, read_review, review_messages
 from app.engine.agent.tools import Toolbox, ToolOutcome
 
 logger = logging.getLogger(__name__)
@@ -49,6 +56,12 @@ STUCK_TURNS = 3
 # Room for one round: the reply and the tool results it brings.
 ROUND_TOKENS = 8_000
 NOTES_AT = 0.7
+# An answer that fails the checks this often is repaired in code, to save requests.
+MAX_CORRECTIONS = 2
+SEARCH_TOOLS = frozenset({"search_code", "grep_code", "find_symbol", "list_files"})
+MIN_SEARCH_TOOLS = 2
+TIME_LIMIT = "the time limit is reached"
+NOT_REVIEWED = "The check of this answer against its sources did not finish."
 
 _FAILURES: tuple[tuple[type[LLMError], str], ...] = (
     (LLMAuthError, "The LLM provider rejected the API key or the model"),
@@ -75,6 +88,8 @@ class Budget:
     """Input and output of every request together."""
     context_tokens: int = 100_000
     """The size of one prompt."""
+    review_rounds: int = 0
+    """How often a second model call may check the answer. It uses the same budget."""
 
 
 @dataclass(frozen=True)
@@ -154,8 +169,15 @@ class Investigation:
         self._history = _History(tokens=self._fixed_tokens)
         self._limits = _Limits(0.0, 0.0)
         self._asked_to_submit = False
+        self._has_reply = False
+        self._searches: set[str] = set()
+        self._corrections = 0
+        self._reviews = 0
+        self._rejected: tuple[str, tuple[FlowStepArguments, ...], Review] | None = None
+        # The last submission that was sent back, repaired. It is used if no better one follows.
+        self._fallback: Answer | None = None
 
-    async def run(self) -> Draft | Clarification:
+    async def run(self) -> Answer | Clarification:
         """Investigate once. Raises InvestigationFailed, or CancelledError when cancelled."""
         seconds = self._budget.seconds
         answer_by = _now() + seconds
@@ -170,7 +192,7 @@ class Investigation:
         )
         return ending
 
-    async def _investigate(self) -> Draft | Clarification:
+    async def _investigate(self) -> Answer | Clarification:
         try:
             seed = await build_seed(
                 self._run_tool,
@@ -186,17 +208,29 @@ class Investigation:
         while True:
             self._prepare_request(following)
             is_final = self._limits.reached is not None
-            reply = await self._ask()
+            try:
+                reply = await self._ask()
+            except InvestigationFailed:
+                if self._fallback is None:
+                    raise
+                logger.warning("The model failed during a correction; keeping the last answer")
+                return self._finish(None)
             if reply is None:
+                if is_final and not self._has_reply:
+                    raise InvestigationFailed("The LLM provider did not reply in time")
                 if is_final:
-                    return self._draft_from_notes()
+                    return self._finish(self._draft_from_notes())
+                # A timeout may fire just before its deadline, so the clock is not asked again.
+                self._limits.reached = TIME_LIMIT
                 following = _Next(remarks=(prompts.REQUEST_STOPPED,))
                 continue
             handled = await self._handle(reply)
             if not isinstance(handled, _Next):
                 return handled
             if is_final and self._is_spent():
-                return self._draft_from_invalid_call(reply) or self._draft_from_notes()
+                return self._finish(
+                    self._draft_from_invalid_call(reply) or self._draft_from_notes()
+                )
             following = handled
 
     # --- Requests ---
@@ -240,7 +274,7 @@ class Investigation:
         if self.usage.tool_calls >= budget.tool_calls:
             return "the tool call limit is reached"
         if _now() >= self._limits.research_until:
-            return "the time limit is reached"
+            return TIME_LIMIT
         # One more round and the final request must both fit.
         if self._tokens_used + 2 * (prompt_tokens + ROUND_TOKENS) > budget.tokens:
             return "the token limit is reached"
@@ -250,6 +284,23 @@ class Investigation:
 
     async def _ask(self) -> ModelReply | None:
         """Send the history. None means that time ran out first."""
+        try:
+            reply = await self._complete(self._system, self._history.messages, self._tools)
+        except LLMError as error:
+            raise InvestigationFailed(_failure_message(error)) from error
+        if reply is None:
+            return None
+        self._has_reply = True
+        # The provider's own count replaces our estimate.
+        self._history.tokens = reply.usage.input_tokens or self._history.tokens
+        if reply.finish_reason == "blocked":
+            raise InvestigationFailed("The LLM provider declined to answer this question")
+        return reply
+
+    async def _complete(
+        self, system: str, messages: Sequence[Message], tools: Sequence[Tool]
+    ) -> ModelReply | None:
+        """Send one request and count it. None means that time ran out first."""
         limits = self._limits
         deadline = limits.research_until if limits.reached is None else limits.answer_by
         if _now() >= deadline:
@@ -258,11 +309,7 @@ class Investigation:
         scope = asyncio.timeout_at(deadline)
         try:
             async with scope:
-                reply = await self._model.complete(
-                    self._system, tuple(self._history.messages), self._tools
-                )
-        except LLMError as error:
-            raise InvestigationFailed(_failure_message(error)) from error
+                reply = await self._model.complete(system, tuple(messages), tools)
         except TimeoutError:
             if not scope.expired():
                 raise
@@ -270,11 +317,11 @@ class Investigation:
         self.usage.turns += reply.attempts - 1
         self.usage.input_tokens += reply.usage.input_tokens
         self.usage.output_tokens += reply.usage.output_tokens
-        # The provider's own count replaces our estimate.
-        self._history.tokens = reply.usage.input_tokens or self._history.tokens
-        if reply.finish_reason == "blocked":
-            raise InvestigationFailed("The LLM provider declined to answer this question")
         return reply
+
+    def _can_research(self) -> bool:
+        """Whether at least one more request fits before the final one."""
+        return self._limits.reached is None and self._limit_reached(self._history.tokens) is None
 
     def _is_spent(self) -> bool:
         """Whether the final request can no longer be repeated."""
@@ -294,13 +341,13 @@ class Investigation:
 
     # --- Replies ---
 
-    async def _handle(self, reply: ModelReply) -> Draft | Clarification | _Next:
+    async def _handle(self, reply: ModelReply) -> Answer | Clarification | _Next:
         message, is_final = reply.message, self._limits.reached is not None
         text = message.text.strip()
         is_cut = reply.finish_reason == "truncated"
         if is_cut and is_final and text and not message.tool_calls:
             limitation = "The answer was cut off at the length limit."
-            return text_draft(text, self._stop_reason, [limitation])
+            return self._finish(text_draft(text, self._stop_reason, [limitation]))
         if is_cut:
             return _Next(remarks=(prompts.REPLY_CUT_OFF,))
         if reply.finish_reason == "malformed" or not (message.tool_calls or text):
@@ -311,17 +358,17 @@ class Investigation:
         if message.tool_calls:
             return await self._handle_calls(message.tool_calls)
         if is_final or self._asked_to_submit:
-            return text_draft(text, self._stop_reason)
+            return self._finish(text_draft(text, self._stop_reason))
         self._asked_to_submit = True
         return _Next(remarks=(prompts.ASK_FOR_SUBMISSION,))
 
-    async def _handle_calls(self, calls: Sequence[ToolCall]) -> Draft | Clarification | _Next:
+    async def _handle_calls(self, calls: Sequence[ToolCall]) -> Answer | Clarification | _Next:
         """A valid finishing call wins. Otherwise run the calls and answer them in order."""
         refused: dict[int, str] = {}
         for position, call in enumerate(calls):
             try:
                 if call.name == SUBMIT_ANSWER.name:
-                    return read_answer(call, self._stop_reason)
+                    return await self._judge(read_answer(call, self._stop_reason))
                 if call.name == ASK_USER.name and self._can_ask:
                     return read_questions(call)
             except ToolInputError as error:
@@ -370,7 +417,9 @@ class Investigation:
         limits = self._limits
         deadline = limits.research_until if limits.reached is None else limits.answer_by
         try:
-            await asyncio.wait(tasks.values(), timeout=max(0.0, deadline - _now()))
+            _, running = await asyncio.wait(tasks.values(), timeout=max(0.0, deadline - _now()))
+            if running:
+                limits.reached = limits.reached or TIME_LIMIT
         finally:
             # This also runs when the investigation itself is cancelled.
             for task in tasks.values():
@@ -386,11 +435,81 @@ class Investigation:
         outcome = await self.toolbox.run(call)
         step = Step(outcome.result.name, outcome.summary, round((_now() - started) * 1000))
         self.steps.append(step)
+        if outcome.result.name in SEARCH_TOOLS and not outcome.result.is_error:
+            self._searches.add(outcome.result.name)
         if self._on_step is not None:
             self._on_step(step)
         return outcome
 
+    # --- Checking a submission ---
+
+    async def _judge(self, draft: Draft) -> Answer:
+        """Accept a submission, or raise ToolInputError to have the model correct it."""
+        answer, problems = self._check(draft)
+        if problems and self._corrections < MAX_CORRECTIONS and not self._is_spent():
+            self._corrections += 1
+            self._send_back(answer, prompts.ANSWER_REJECTED, problems)
+        if problems:
+            return answer
+        if self._rejected is not None and self._rejected[:2] == (draft.text, draft.flow):
+            # Nothing was changed after the review, so its findings still hold.
+            return _with_findings(answer, self._rejected[2])
+        if not self._needs_review(answer):
+            return answer
+
+        self._reviews += 1
+        review = await self._review(draft)
+        if review is None:
+            return weaken(answer, "medium", NOT_REVIEWED)
+        if not review.has_findings:
+            return answer
+        self._rejected = (draft.text, draft.flow, review)
+        answer = _with_findings(answer, review)
+        if self._is_spent():
+            return answer
+        self._send_back(answer, prompts.REVIEW_REJECTED, review.for_model())
+
+    def _check(self, draft: Draft) -> tuple[Answer, list[str]]:
+        """The answer with everything invalid repaired, and what the model should correct."""
+        grounded = ground(draft, self.toolbox.evidence, self.toolbox.aliases)
+        answer, problems = grounded.answer, list(grounded.problems)
+        if draft.kind == "not_found" and len(self._searches) < MIN_SEARCH_TOOLS:
+            answer = weaken(answer, "low", "Only one way of searching was tried.")
+            if self._can_research():
+                problems.append(prompts.SEARCH_MORE)
+        return answer, problems
+
+    def _send_back(self, answer: Answer, reason: str, points: Sequence[str]) -> NoReturn:
+        self._fallback = answer
+        logger.info("Answer sent back with %d points", len(points))
+        raise ToolInputError("\n".join([reason, *(f"- {point}" for point in points)]))
+
+    def _needs_review(self, answer: Answer) -> bool:
+        """Review what is easy to get wrong, if a request for the correction is left as well."""
+        if answer.kind != "answer" or self._reviews >= self._budget.review_rounds:
+            return False
+        files = {(item.repo_id, item.path) for item in answer.citations}
+        is_risky = bool(answer.flow) or len(files) > 1 or answer.confidence == "low"
+        return is_risky and self._can_research()
+
+    async def _review(self, draft: Draft) -> Review | None:
+        try:
+            messages = await review_messages(self._question, draft, self.toolbox)
+            reply = await self._complete(prompts.REVIEW_SYSTEM, messages, (SUBMIT_REVIEW,))
+        except Exception as error:
+            # The answer stands without a review. The error could quote source text.
+            logger.warning("The review failed: %s", type(error).__name__)
+            return None
+        return None if reply is None else read_review(reply)
+
     # --- Endings without a valid submission ---
+
+    def _finish(self, draft: Draft | None) -> Answer:
+        """End with the last submission if there was one, and otherwise with this draft."""
+        if self._fallback is not None:
+            return replace(self._fallback, stop_reason=self._stop_reason)
+        assert draft is not None
+        return self._check(draft)[0]
 
     def _draft_from_invalid_call(self, reply: ModelReply) -> Draft | None:
         """Keep the text of a last submission that only had the wrong shape."""
@@ -412,6 +531,10 @@ class Investigation:
         )
         reason = f"No complete answer: {self._limits.reached}."
         return text_draft(text, self._stop_reason, [reason, *notes.todo])
+
+
+def _with_findings(answer: Answer, review: Review) -> Answer:
+    return weaken(answer, one_lower(answer.confidence), *review.for_reader())
 
 
 def _now() -> float:

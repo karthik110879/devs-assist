@@ -16,7 +16,7 @@ from retrieval_world import World, fixture_files
 from app.connectors.llm.base import ToolCall
 from app.connectors.neo4j import Neo4jConnector
 from app.core.config import Settings
-from app.engine.agent import Draft, Investigation
+from app.engine.agent import Answer, Investigation
 from app.engine.graph.nodes import delete_repo_graph
 from app.engine.graph.schema import ensure_schema
 from app.engine.retrieval import index
@@ -61,9 +61,7 @@ def runner() -> Iterator[Callable[[Check], tuple[Any, Any]]]:
         connector = Neo4jConnector(settings)
         loop.run(connector.connect())
         assert connector.driver is not None
-        loop.run(
-            ensure_schema(connector.driver, connector.database, settings.embedding_dimensions)
-        )
+        loop.run(ensure_schema(connector.driver, connector.database, settings.embedding_dimensions))
         real, fake = World(connector.driver, connector.database), World()
         repos: list[PinnedRepo] = []
         try:
@@ -151,17 +149,18 @@ def test_an_investigation_runs_the_same(runner: Callable) -> None:
                 ("explore_graph", {"symbols": [ROUTES], "hops": 2}),
             ),
             tool_reply(
-                ("submit_answer", {"kind": "answer", "answer": "Done", "confidence": "high"})
+                ("submit_answer", {"kind": "answer", "answer": "Done [E1]", "confidence": "high"})
             ),
         )
         investigation = Investigation("How is a job created?", world.toolbox(repo), model)
         ending = await investigation.run()
-        assert isinstance(ending, Draft) and ending.stop_reason == "answered"
+        assert isinstance(ending, Answer) and ending.stop_reason == "answered"
         assert not any(item.is_error for item in model.requests[-1][1][-1].results)
         return [step.tool for step in investigation.steps]
 
     real, fake = runner(_check)
-    assert real[-2:] == fake[-2:] and set(real) == set(fake)
+    # Parallel tools are listed in the order they finish, which is up to the database.
+    assert sorted(real[-2:]) == sorted(fake[-2:]) and set(real) == set(fake)
 
 
 def test_overview_agrees(runner: Callable) -> None:

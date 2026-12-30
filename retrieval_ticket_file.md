@@ -402,7 +402,7 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q6 – LLM provider factory
 
-**Status**: implemented, except the live Gemini check, which is waiting for a key (`pytest -m live_llm`). OpenAI and Anthropic are unverified live
+**Status**: implemented. The live tool round trip passed on `gemini-4-hydrogen`. OpenAI and Anthropic are unverified live
 
 **Description**: One async chat-with-tools interface over Gemini, OpenAI, and Anthropic.
 
@@ -476,7 +476,7 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q8 – Investigation loop
 
-**Status**: implemented and tested with scripted replies. The prompt has not run on a real model yet; that check is waiting for a key (`pytest -m live_llm`)
+**Status**: implemented and tested with scripted replies. The prompt has not been answered by a real model yet: Gemini returned `503` on every attempt so far. Repeat `pytest -m live_llm tests/live/test_investigation.py`
 
 **Description**: The loop that turns a question into researched evidence.
 
@@ -523,7 +523,29 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q9 – Grounded answers and citations
 
+**Status**: implemented and tested with scripted replies. The live questions are still open, because Gemini returned `503` on every attempt (`pytest -m live_llm tests/live/test_investigation.py`)
+
 **Description**: Make sure what the answer claims is backed by code the agent saw.
+
+**Layout** in `app/engine/agent/`:
+
+- `citations.py`: checks a draft, repairs it, and turns evidence ids into numbered citations
+- `review.py`: the reviewer's input, its `submit_review` tool, and its verdict
+- `answer.py`: flow steps, and the final `Answer`, `Citation`, and `FlowStep`
+- `source_url` in `app/engine/git/urls.py`: links to lines at a commit
+
+**Decisions**:
+
+- Every check also produces a repaired answer, so any ending can be returned safely. The model is asked for at most two corrections, then the repaired answer is used
+- The model may cite part of some evidence, as in `[E7:40-52]`. Step order comes from the list, so it cannot be wrong
+- The evidence registry records whether lines were shown as source or only behind an exact or guessed link. A step that claims more than that gets the weaker basis. Guessed or inferred steps limit confidence to medium
+- An answer left without citations stays an `answer` with low confidence, because `not_found` would claim that the repo lacks the feature
+- `not_found` needs two different tools out of `search_code`, `grep_code`, `find_symbol`, and `list_files`. The starting search counts as one
+- A change of repo between flow steps needs a step with basis `inferred` that cites both. In prose this is left to the prompt and the reviewer
+- The reviewer sees the question, the answer, and the cited lines, but not the research. A review that fails or cannot be read is never an approval: confidence is at most medium, and a limitation says so
+- `Budget.review_rounds` is 0 by default. A review runs only if a request for the correction is left, and it uses the same budget
+- If the provider fails during a correction, the last submission is returned with its open problems as limitations. If the model never replied at all, the run fails instead of returning an empty answer
+- Links are made only for `github.com`, `gitlab.com`, and `bitbucket.org`. Other hosts get no `url`
 
 **Tasks**:
 

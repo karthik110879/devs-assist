@@ -1,8 +1,9 @@
 """How an investigation ends: the two finishing tools and what they produce."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Annotated, Literal
+from dataclasses import dataclass, replace
+from typing import Annotated, Literal, get_args
+from uuid import UUID
 
 from pydantic import BeforeValidator, Field, StringConstraints
 
@@ -19,10 +20,22 @@ from app.engine.agent.arguments import (
 MAX_ANSWER_CHARS = 20_000
 MAX_LIMITATIONS = 10
 MAX_QUESTIONS = 3
+MAX_FLOW_STEPS = 20
 
 AnswerKind = Literal["answer", "not_found"]
 Confidence = Literal["high", "medium", "low"]
+Basis = Literal["code", "graph_exact", "graph_heuristic", "inferred"]
 StopReason = Literal["answered", "budget_exhausted"]
+
+
+class FlowStepArguments(Arguments):
+    description: Name = Field(description="What happens in this step, in one or two sentences")
+    evidence: Names = Field(description="Evidence ids that show this step, such as E7 or E7:40-52")
+    basis: Basis = Field(
+        description="How you know. code: you read the lines that do it. graph_exact: a link marked "
+        "exact. graph_heuristic: a link marked heuristic that you could not confirm by reading. "
+        "inferred: your own conclusion, and always this for a step between two repos."
+    )
 
 
 class SubmitAnswerArguments(Arguments):
@@ -34,7 +47,8 @@ class SubmitAnswerArguments(Arguments):
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_ANSWER_CHARS),
     ] = Field(
         description="The full answer in Markdown. Put the evidence id after each claim, as in "
-        "[E7]. For not_found, say what you searched for and where."
+        "[E7], or [E7:40-52] for some of its lines. For not_found, say what you searched for "
+        "and where."
     )
     confidence: Confidence = Field(
         description="high: you read all the code involved. medium: a small part is inferred. "
@@ -44,6 +58,12 @@ class SubmitAnswerArguments(Arguments):
         default=[],
         max_length=MAX_LIMITATIONS,
         description="What you could not confirm or did not check. Leave out if nothing.",
+    )
+    flow: list[FlowStepArguments] = Field(
+        default=[],
+        max_length=MAX_FLOW_STEPS,
+        description=f"Up to {MAX_FLOW_STEPS} steps in the order they happen, for a question about "
+        "what happens when something runs. Leave out for other questions.",
     )
 
 
@@ -82,13 +102,49 @@ ASK_USER = Tool(
 
 @dataclass(frozen=True)
 class Draft:
-    """An answer whose evidence ids are not checked yet."""
+    """An answer as the model wrote it. Its evidence ids are not checked yet."""
 
     kind: AnswerKind
     text: str
     confidence: Confidence
     limitations: tuple[str, ...] = ()
     stop_reason: StopReason = "answered"
+    flow: tuple[FlowStepArguments, ...] = ()
+
+
+@dataclass(frozen=True)
+class Citation:
+    """Lines the model was shown, at the commit they were read from."""
+
+    id: int
+    repo_id: UUID
+    commit_sha: str | None
+    path: str
+    start_line: int
+    end_line: int
+    symbol: str | None
+    url: str | None
+
+
+@dataclass(frozen=True)
+class FlowStep:
+    order: int
+    description: str
+    citations: tuple[int, ...]
+    basis: Basis
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A checked answer. Every `[1]` in its texts is the id of one of its citations."""
+
+    kind: AnswerKind
+    text: str
+    confidence: Confidence
+    limitations: tuple[str, ...] = ()
+    stop_reason: StopReason = "answered"
+    flow: tuple[FlowStep, ...] = ()
+    citations: tuple[Citation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,7 +156,14 @@ class Clarification:
 def read_answer(call: ToolCall, stop_reason: StopReason) -> Draft:
     """Raise ToolInputError if the submission does not have the right shape."""
     given = read_call(call, SubmitAnswerArguments)
-    return Draft(given.kind, given.answer, given.confidence, tuple(given.limitations), stop_reason)
+    return Draft(
+        given.kind,
+        given.answer,
+        given.confidence,
+        tuple(given.limitations),
+        stop_reason,
+        tuple(given.flow),
+    )
 
 
 def read_questions(call: ToolCall) -> Clarification:
@@ -110,3 +173,21 @@ def read_questions(call: ToolCall) -> Clarification:
 def text_draft(text: str, stop_reason: StopReason, limitations: Sequence[str] = ()) -> Draft:
     """Use an answer that did not come through a valid submission."""
     return Draft("answer", text.strip()[:MAX_ANSWER_CHARS], "low", tuple(limitations), stop_reason)
+
+
+def at_most(confidence: Confidence, limit: Confidence) -> Confidence:
+    levels = get_args(Confidence)
+    return max(confidence, limit, key=levels.index)
+
+
+def one_lower(confidence: Confidence) -> Confidence:
+    return "medium" if confidence == "high" else "low"
+
+
+def weaken(answer: Answer, confidence: Confidence, *limitations: str) -> Answer:
+    """Add limitations, and lower the confidence to at most this level."""
+    return replace(
+        answer,
+        confidence=at_most(answer.confidence, confidence),
+        limitations=(*answer.limitations, *limitations),
+    )
