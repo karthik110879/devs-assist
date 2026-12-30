@@ -71,12 +71,12 @@ def ready_fail_client() -> Iterator[TestClient]:
 
 @pytest.fixture
 def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    async def _skip_clone_filter_and_parse(*_args: object, **_kwargs: object) -> None:
+    async def _skip_pipeline(*_args: object, **_kwargs: object) -> None:
         return None
 
     monkeypatch.setattr(
-        "app.modules.ingest.router.run_clone_filter_and_parse",
-        _skip_clone_filter_and_parse,
+        "app.modules.ingest.router.run_clone_filter_parse_and_resolve",
+        _skip_pipeline,
     )
     app = create_app()
     pool = FakePostgresPool()

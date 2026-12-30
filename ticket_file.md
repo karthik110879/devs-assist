@@ -25,10 +25,11 @@ Already in place:
 - Ticket I4 background clone into `data/workspaces/` with commit SHA stored on the repo row
 - Ticket I5 file walk and noise filter, with kept Rails, Angular, React, and Python source written to `repo_files`
 - Ticket I6 Tree-sitter parse into an in-memory symbol, import, and call model
+- Ticket I7 in-memory `DEFINES`, `IMPORTS`, `INHERITS`, and `CALLS` edges in `app/engine/resolve/`
 
 Not in place:
 
-- Relationship resolve, chunking, Neo4j writer, embeddings
+- Chunking, Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -275,6 +276,8 @@ Rules:
 
 ## Ticket I7 – Relationship resolution
 
+**Status**: implemented
+
 **Description**: Turn raw parse output into accurate in-repo edges.
 
 **Tasks**:
@@ -414,8 +417,8 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 2. I1 Postgres schema (implemented)
 3. I2 Neo4j schema (implemented)
 4. I3 API (implemented)
-5. I4 clone (implemented); next is I5 filter
-6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 write
+5. I4 clone (implemented)
+6. I5 filter → I6 parse → I7 resolve (implemented); next is I8 chunk → I9 write
 7. I10 orchestrator
 8. I12 re-ingest, delete, safety
 9. I11 embeddings (required before a repo can be `ready`)

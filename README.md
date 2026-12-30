@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, and parse each repo in the background. Graph write is not implemented yet.
+Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, and resolve each repo in the background. Graph write is not implemented yet.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Ingest is the current work. Ticket I0 froze the ingest contract below, and the l
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema and scoped `repo_id` helpers are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`.
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema and scoped `repo_id` helpers are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
@@ -35,7 +35,7 @@ This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo
 - `GET /api/v1/repos/{repo_id}` — one repo
 - `DELETE /api/v1/repos/{repo_id}` — Postgres catalog rows for that `repo_id`. Neo4j node delete lands with the later re-ingest and safety ticket.
 
-These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, and parses the kept files. Graph write is still later work, so a successful parse stays at stage `parsing`.
+These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, and resolves in-repo relationships. Graph write is still later work, so a successful repo stays at stage `resolving`.
 
 Rules:
 
@@ -49,7 +49,7 @@ Rules:
 
 ### Pipeline
 
-`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, and parse then run per repo. Later tickets add the rest of the pipeline:
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, and resolve then run per repo. Later tickets add the rest of the pipeline:
 
 1. Clone into `data/workspaces/{job_id}/{repo_id}/`
 2. Drop noise and record kept files
@@ -67,7 +67,7 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 
 - **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
-- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only.
+- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target.
 
 See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
 

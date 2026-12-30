@@ -7,7 +7,7 @@ from app.api.deps import get_postgres
 from app.connectors.postgres import PostgresConnector
 from app.core.config import Settings, get_settings
 from app.engine.git.urls import UnsafeGitUrl
-from app.engine.pipeline import run_clone_filter_and_parse
+from app.engine.pipeline import run_clone_filter_parse_and_resolve
 from app.engine.store.errors import PostgresUnavailable
 from app.modules.ingest.schemas import (
     IngestAccepted,
@@ -40,7 +40,7 @@ async def create_ingest(
         raise _postgres_unavailable() from exc
 
     background_tasks.add_task(
-        run_clone_filter_and_parse,
+        run_clone_filter_parse_and_resolve,
         postgres.pool,
         accepted.job_id,
         workspace_dir=settings.ingest_workspace_dir,

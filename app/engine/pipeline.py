@@ -5,9 +5,10 @@ from asyncpg import Pool
 from app.engine.filter.stage import run_filter_stage
 from app.engine.git.stage import run_clone_stage
 from app.engine.parse.stage import run_parse_stage
+from app.engine.resolve.stage import run_resolve_stage
 
 
-async def run_clone_filter_and_parse(
+async def run_clone_filter_parse_and_resolve(
     pool: Pool | None,
     job_id: UUID,
     *,
@@ -31,8 +32,9 @@ async def run_clone_filter_and_parse(
         workspace_dir=workspace_dir,
         max_file_bytes=max_file_bytes,
     )
-    await run_parse_stage(
+    parsed = await run_parse_stage(
         pool,
         job_id,
         workspace_dir=workspace_dir,
     )
+    await run_resolve_stage(pool, job_id, parsed)
