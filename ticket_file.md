@@ -26,10 +26,11 @@ Already in place:
 - Ticket I5 file walk and noise filter, with kept Rails, Angular, React, and Python source written to `repo_files`
 - Ticket I6 Tree-sitter parse into an in-memory symbol, import, and call model
 - Ticket I7 in-memory `DEFINES`, `IMPORTS`, `INHERITS`, and `CALLS` edges in `app/engine/resolve/`
+- Ticket I8 in-memory function, class, and module chunks in `app/engine/chunk/`
 
 Not in place:
 
-- Chunking, Neo4j writer, embeddings
+- Neo4j writer, embeddings
 
 Stack for this slice:
 
@@ -299,7 +300,9 @@ Rules:
 
 ## Ticket I8 – Chunking
 
-**Description**: Split kept code into retrieval units.
+**Status**: implemented
+
+**Description**: Split kept code into retrieval units. The parse step also records arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes, so those functions receive chunks.
 
 **Tasks**:
 
@@ -418,7 +421,7 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 3. I2 Neo4j schema (implemented)
 4. I3 API (implemented)
 5. I4 clone (implemented)
-6. I5 filter → I6 parse → I7 resolve (implemented); next is I8 chunk → I9 write
+6. I5 filter → I6 parse → I7 resolve → I8 chunk (implemented); next is I9 write
 7. I10 orchestrator
 8. I12 re-ingest, delete, safety
 9. I11 embeddings (required before a repo can be `ready`)

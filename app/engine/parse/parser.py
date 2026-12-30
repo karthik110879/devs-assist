@@ -36,6 +36,17 @@ PARSER_BY_SUFFIX = {
 RUBY_FILENAMES = {"Gemfile", "Rakefile", "config.ru"}
 RUBY_IMPORT_METHODS = {"require", "require_relative", "load"}
 FILE_ONLY_PARSERS = {"css", "scss"}
+JS_CLASS_NODES = {"class_declaration", "abstract_class_declaration"}
+JS_FIELD_NODES = {"field_definition", "public_field_definition"}
+JS_FUNCTION_VALUES = {"arrow_function", "function_expression", "generator_function"}
+JS_WRAPPERS = {"memo", "forwardRef"}
+CONTEXT_WRAPPERS = {
+    "decorated_definition",
+    "export_statement",
+    "lexical_declaration",
+    "variable_declaration",
+    "body_statement",
+}
 
 
 class ParseError(Exception):
@@ -146,6 +157,7 @@ def _file_symbol(repo_id: str, path: str, source: str) -> Symbol:
         signature=None,
         docstring=None,
         source=source,
+        context_start_line=1,
     )
 
 
@@ -340,13 +352,27 @@ def _visit_js(
         parsed.imports.append(_raw_import(path, node))
     elif node.type == "call_expression":
         parsed.calls.append(_raw_call(path, node, "function"))
-    elif node.type == "class_declaration":
+    elif node.type in JS_CLASS_NODES:
         name = _field_text(node, "name") or "anonymous"
         qualified = _join_name(path, class_stack + [name])
         parsed.symbols.append(
             _symbol(repo_id, path, "Class", name, qualified, node, source, None)
         )
         return class_stack + [name], []
+    elif node.type == "variable_declarator" or node.type in JS_FIELD_NODES:
+        if not _binds_function(node):
+            return class_stack, func_stack
+        name = _js_binding_name(node) or "anonymous"
+        is_method = node.type in JS_FIELD_NODES and class_stack and not func_stack
+        if is_method:
+            qualified = f"{_join_name(path, class_stack)}.{name}"
+            kind = "Method"
+        else:
+            qualified = _join_name(path, func_stack + [name])
+            kind = "Function"
+        # The declarator range includes `const name =`, which the arrow itself leaves out.
+        parsed.symbols.append(_symbol(repo_id, path, kind, name, qualified, node, source, None))
+        return class_stack, func_stack + [name]
     elif node.type in {
         "function_declaration",
         "method_definition",
@@ -388,6 +414,7 @@ def _symbol(
         signature=_signature(text),
         docstring=docstring,
         source=text,
+        context_start_line=_context_start_line(node, source),
     )
 
 
@@ -461,6 +488,7 @@ def _shift_symbols(symbols: list[Symbol], line_offset: int) -> list[Symbol]:
                 signature=symbol.signature,
                 docstring=symbol.docstring,
                 source=symbol.source,
+                context_start_line=symbol.context_start_line + line_offset,
             )
         )
     return shifted
@@ -492,6 +520,78 @@ def _shift_calls(items: list[RawCall], line_offset: int) -> list[RawCall]:
 
 def _join_name(path: str, parts: list[str]) -> str:
     return f"{path}::{'.'.join(parts)}"
+
+
+def _binds_function(node: Node) -> bool:
+    value = node.child_by_field_name("value")
+    while value is not None:
+        if value.type in {"parenthesized_expression", "as_expression", "satisfies_expression"}:
+            inner = [child for child in value.named_children if child.type != "type_identifier"]
+            value = inner[0] if inner else None
+        elif value.type == "call_expression" and _is_wrapper_call(value):
+            arguments = value.child_by_field_name("arguments")
+            value = None if arguments is None else next(iter(arguments.named_children), None)
+        else:
+            return value.type in JS_FUNCTION_VALUES
+    return False
+
+
+def _is_wrapper_call(node: Node) -> bool:
+    callee = node.child_by_field_name("function")
+    if callee is None:
+        return False
+    name = _node_text(callee).strip()
+    return name in JS_WRAPPERS or name.removeprefix("React.") in JS_WRAPPERS
+
+
+def _js_binding_name(node: Node) -> str | None:
+    child = node.child_by_field_name("name") or node.child_by_field_name("property")
+    if child is None:
+        for candidate in node.named_children:
+            if candidate.type in {
+                "identifier",
+                "property_identifier",
+                "private_property_identifier",
+            }:
+                child = candidate
+                break
+    if child is None:
+        return None
+    return _node_text(child).strip() or None
+
+
+def _context_start_line(node: Node, source: str) -> int:
+    """Walk up through attached decorators, export wrappers, and comments on their own lines."""
+    current = node
+    start = node.start_point.row + 1
+    lines = source.split("\n")
+    while True:
+        previous = current.prev_named_sibling
+        if previous is not None and previous.type in {"comment", "decorator"}:
+            if previous.end_point.row + 1 < start - 1:
+                break
+            if previous.type == "comment" and not _comment_on_own_lines(previous, lines):
+                break
+            start = previous.start_point.row + 1
+            current = previous
+            continue
+        parent = current.parent
+        if parent is None or parent.type not in CONTEXT_WRAPPERS:
+            break
+        if parent.type != "decorated_definition" and parent.named_children[0] != current:
+            break
+        current = parent
+    return start
+
+
+def _comment_on_own_lines(node: Node, lines: list[str]) -> bool:
+    start_row, start_col = node.start_point.row, node.start_point.column
+    end_row, end_col = node.end_point.row, node.end_point.column
+    if start_row >= len(lines) or end_row >= len(lines):
+        return False
+    before = lines[start_row][:start_col].strip()
+    after = lines[end_row][end_col:].strip()
+    return not before and not after
 
 
 def _signature(text: str) -> str | None:

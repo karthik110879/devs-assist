@@ -30,6 +30,7 @@ _OPTIONAL_ENV = (
     "INGEST_WORKSPACE_DIR",
     "INGEST_KEEP_WORKSPACE",
     "INGEST_FILE_MAX_BYTES",
+    "INGEST_CHUNK_MAX_CHARS",
 )
 
 
@@ -75,7 +76,7 @@ def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         return None
 
     monkeypatch.setattr(
-        "app.modules.ingest.router.run_clone_filter_parse_and_resolve",
+        "app.modules.ingest.router.run_ingest_pipeline",
         _skip_pipeline,
     )
     app = create_app()

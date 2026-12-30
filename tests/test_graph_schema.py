@@ -50,7 +50,10 @@ def test_node_ids_include_repo_id_and_path_or_name() -> None:
     assert repo_node_id(repo_id) == repo_id
     assert file_node_id(repo_id, "app/main.py") == f"{repo_id}:app/main.py"
     assert symbol_node_id(repo_id, "app.main.create_app") == f"{repo_id}:app.main.create_app"
-    assert chunk_node_id(repo_id, "app/main.py", 10, 24) == f"{repo_id}:app/main.py:10:24"
+    assert (
+        chunk_node_id(repo_id, "app/main.py::run", 10, 24, 0)
+        == f"{repo_id}:app/main.py::run:10:24:0"
+    )
     assert external_module_node_id(repo_id, "fastapi") == f"{repo_id}:fastapi"
     assert file_node_id(repo_id, "app/main.py") != "main.py"
 

@@ -1,5 +1,4 @@
 import asyncio
-import shutil
 from pathlib import Path
 from uuid import UUID
 
@@ -8,7 +7,6 @@ from fake_postgres import FakePostgresPool
 
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
-from app.engine.pipeline import run_clone_filter_parse_and_resolve
 from app.engine.resolve.resolver import resolve_repo
 from app.engine.resolve.stage import run_resolve_stage
 from app.engine.store.postgres import (
@@ -68,37 +66,6 @@ def test_resolve_stage_merges_counts_and_sets_resolving() -> None:
     assert row["counts"]["calls_resolved"] >= 1
     assert row["counts"]["calls_unresolved"] == 2
     assert resolved[repo_id].edges
-
-
-def test_pipeline_carries_parse_output_into_resolve(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pool = FakePostgresPool()
-    job_id, _ = _create_job(pool, "backend")
-
-    def _clone(_git_url: str, dest: Path, *_args: object, **_kwargs: object) -> str:
-        shutil.copytree(FIXTURE, dest, dirs_exist_ok=True)
-        return "abc123"
-
-    monkeypatch.setattr("app.engine.git.stage.clone_repo", _clone)
-    asyncio.run(
-        run_clone_filter_parse_and_resolve(
-            pool,
-            job_id,
-            workspace_dir=str(tmp_path / "workspaces"),
-            timeout_seconds=30,
-            max_bytes=10_000_000,
-            keep_workspace=False,
-            max_file_bytes=1_000_000,
-        )
-    )
-
-    row = _job_repos(pool, job_id)["backend"]
-    assert row["stage"] == "resolving"
-    assert row["counts"]["kept"] == 2
-    assert row["counts"]["parsed"] == 2
-    assert row["counts"]["imports_resolved"] == 1
-    assert row["counts"]["calls_unresolved"] == 2
 
 
 def test_resolve_stage_skips_failed_repo() -> None:

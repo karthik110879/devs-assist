@@ -38,8 +38,14 @@ def symbol_node_id(repo_id: str, qualified_name: str) -> str:
     return f"{repo_id}:{qualified_name}"
 
 
-def chunk_node_id(repo_id: str, path: str, start_line: int, end_line: int) -> str:
-    return f"{repo_id}:{path}:{start_line}:{end_line}"
+def chunk_node_id(
+    repo_id: str,
+    owner_name: str,
+    start_line: int,
+    end_line: int,
+    ordinal: int,
+) -> str:
+    return f"{repo_id}:{owner_name}:{start_line}:{end_line}:{ordinal}"
 
 
 def external_module_node_id(repo_id: str, module_name: str) -> str:

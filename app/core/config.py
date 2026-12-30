@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     ingest_workspace_dir: str = "data/workspaces"
     ingest_keep_workspace: bool = False
     ingest_file_max_bytes: int = 1_048_576
+    ingest_chunk_max_chars: int = Field(default=800, ge=400)
 
     @field_validator(
         "neo4j_uri",
@@ -123,6 +124,13 @@ class Settings(BaseSettings):
     def _blank_keep_workspace_to_default(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return False
+        return value
+
+    @field_validator("ingest_chunk_max_chars", mode="before")
+    @classmethod
+    def _blank_chunk_max_chars_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 800
         return value
 
     @field_validator("ingest_file_max_bytes", mode="before")

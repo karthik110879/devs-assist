@@ -2,13 +2,14 @@ from uuid import UUID
 
 from asyncpg import Pool
 
+from app.engine.chunk.stage import run_chunk_stage
 from app.engine.filter.stage import run_filter_stage
 from app.engine.git.stage import run_clone_stage
 from app.engine.parse.stage import run_parse_stage
 from app.engine.resolve.stage import run_resolve_stage
 
 
-async def run_clone_filter_parse_and_resolve(
+async def run_ingest_pipeline(
     pool: Pool | None,
     job_id: UUID,
     *,
@@ -17,6 +18,7 @@ async def run_clone_filter_parse_and_resolve(
     max_bytes: int,
     keep_workspace: bool,
     max_file_bytes: int,
+    max_chunk_chars: int,
 ) -> None:
     await run_clone_stage(
         pool,
@@ -38,3 +40,4 @@ async def run_clone_filter_parse_and_resolve(
         workspace_dir=workspace_dir,
     )
     await run_resolve_stage(pool, job_id, parsed)
+    await run_chunk_stage(pool, job_id, parsed, max_chars=max_chunk_chars)

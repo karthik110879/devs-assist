@@ -14,6 +14,12 @@ class Symbol:
     signature: str | None
     docstring: str | None
     source: str
+    # First line of the decorators, export keyword, and comments attached above the symbol.
+    context_start_line: int = 0
+
+    def __post_init__(self) -> None:
+        if self.context_start_line == 0:
+            object.__setattr__(self, "context_start_line", self.start_line)
 
 
 @dataclass(frozen=True)

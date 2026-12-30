@@ -79,6 +79,55 @@ def test_parse_scss_keeps_file_symbol_only() -> None:
     assert parsed.calls == []
 
 
+def test_parse_records_arrow_and_abstract_class_symbols() -> None:
+    source = (
+        "export const Card = memo(forwardRef((props) => props));\n"
+        "const load = function () {};\n"
+        "const mapped = items.map((item) => item);\n"
+        "class Panel {\n"
+        "  handle = () => {};\n"
+        "}\n"
+        "abstract class Base {\n"
+        "  save() {}\n"
+        "}\n"
+    )
+    symbols = _symbols(parse_file(REPO_ID, "view.tsx", source, "tsx"))
+
+    assert symbols["view.tsx::Card"].kind == "Function"
+    assert symbols["view.tsx::load"].kind == "Function"
+    assert symbols["view.tsx::Panel.handle"].kind == "Method"
+    assert symbols["view.tsx::Base"].kind == "Class"
+    assert symbols["view.tsx::Base.save"].kind == "Method"
+    assert "view.tsx::mapped" not in symbols
+    assert "view.tsx::save" not in symbols
+
+
+def test_parse_attaches_decorators_and_comments() -> None:
+    python = (
+        "value = 1  # trailing\n"
+        "\n"
+        "# lonely\n"
+        "\n"
+        "@route\n"
+        "def show():\n"
+        "    pass\n"
+    )
+    ruby = "class User\n  # Finds one.\n  def find\n  end\nend\n"
+    typescript = "/** Card. */\nexport const Card = () => null;\n"
+
+    show = _symbols(parse_file(REPO_ID, "show.py", python, "python"))["show.py::show"]
+    find = _symbols(parse_file(REPO_ID, "user.rb", ruby, "ruby"))["user.rb::User.find"]
+    card = _symbols(parse_file(REPO_ID, "card.ts", typescript, "typescript"))["card.ts::Card"]
+
+    assert show.start_line == 6
+    assert show.context_start_line == 5
+    assert find.context_start_line == 2
+    assert card.context_start_line == 1
+    plain_source = "value = 1  # trailing\ndef f():\n    pass\n"
+    plain = _symbols(parse_file(REPO_ID, "plain.py", plain_source, "python"))
+    assert plain["plain.py::f"].context_start_line == plain["plain.py::f"].start_line
+
+
 def test_parse_keeps_file_when_tree_has_errors() -> None:
     parsed = parse_file(REPO_ID, "broken.py", _read("broken.py"), "python")
 
