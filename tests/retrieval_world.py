@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
 
+from app.engine.agent import Toolbox
 from app.engine.chunk.chunker import chunk_repo
 from app.engine.embed.writer import write_chunk_embeddings, write_embedding_model
 from app.engine.filter.walk import detect_language
@@ -62,6 +63,16 @@ class World:
     @property
     def search_options(self) -> dict[str, Any]:
         return {"model_name": MODEL, "dimensions": DIMENSIONS, "embedder": self.embedder}
+
+    def toolbox(self, *repos: PinnedRepo) -> Toolbox:
+        return Toolbox(
+            repos,
+            reader=self.reader,
+            pool=self.pool,
+            driver=self.driver,
+            database=self.database,
+            **self.search_options,
+        )
 
     async def add(self, name: str, files: dict[str, str]) -> PinnedRepo:
         repo_id = uuid4()

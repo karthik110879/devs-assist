@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from retrieval_world import World, fixture_files
 
+from app.connectors.llm.base import ToolCall
 from app.connectors.neo4j import Neo4jConnector
 from app.core.config import Settings
 from app.engine.graph.nodes import delete_repo_graph
@@ -115,6 +116,28 @@ def test_neo4j_and_the_fake_agree(runner: Callable, check: Check) -> None:
     real, fake = runner(check)
     if isinstance(real, list):
         real, fake = ([item for item in found if item.exact] for found in (real, fake))
+    assert real == fake
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("explore_graph", {"symbols": [ROUTES], "hops": 3}),
+        ("explore_graph", {"symbols": ["Job"], "direction": "both", "hops": 2}),
+        ("explore_graph", {"symbols": [ROUTES], "target": "Job"}),
+        ("explore_graph", {"symbols": ["Job"], "target": ROUTES}),
+        ("find_references", {"symbol": "Job"}),
+        ("read_code", {"symbols": ["JobsController.create", "Job", "README.md"]}),
+        ("grep_code", {"pattern": "job_params"}),
+        ("repo_overview", {}),
+    ],
+)
+def test_tools_show_the_same_text(runner: Callable, tool: str, arguments: dict) -> None:
+    async def _check(world: World, repo: PinnedRepo) -> Any:
+        return await world.toolbox(repo).run(ToolCall("c1", tool, arguments))
+
+    real, fake = runner(_check)
+    assert not real.result.is_error
     assert real == fake
 
 

@@ -439,7 +439,26 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q7 – Agent tools and evidence
 
+**Status**: implemented
+
 **Description**: Expose Q4 to the model.
+
+**Layout** in `app/engine/agent/`:
+
+- `tools.py`: argument models, tool descriptions, and `Toolbox`, which runs the calls of one query
+- `render.py`: turns results into capped text
+- `evidence.py`: the evidence registry
+
+**Decisions**:
+
+- Only lines the model was shown get an evidence id, so only those can be cited. The one exception is a dependency file in the overview, whose id covers the whole file. The same lines always keep the same id
+- With one repo the model sees no `repo` argument. With two, it picks from short names made from the repo names. Repo ids are never shown
+- Every failure becomes an error result. Only cancellation is raised. Unexpected errors are logged by type only, because their text could quote source
+- A repeated call returns the saved result with a note and `repeated=True`, for Q8 to act on. Timeouts and database failures are not saved, so they can be retried
+- A name that fits several symbols is an error that lists the full names. A path filter that matches no file is an error too, so a typo does not look like missing code
+- Limits: 12,000 characters per result, 20,000 for `read_code`, and 30 seconds per call. A cut result says how to continue
+- Schemas use only plain keywords. Google advises against array bounds, so list sizes are checked in Python
+- `update_notes` is here. `ask_user` is in Q8, and the two submit tools belong to the tickets that check their output
 
 **Tasks**:
 
@@ -449,7 +468,7 @@ These are settings. Every model request counts toward the request cap, including
 - Format code with line numbers and graphs as indented trees
 - Return the cached result, with a note, when an identical call repeats
 
-**Touch points**: `app/engine/agent/tools.py`, `app/engine/agent/evidence.py`
+**Touch points**: `app/engine/agent/tools.py`, `app/engine/agent/render.py`, `app/engine/agent/evidence.py`
 
 **Acceptance**: Every tool works on fixtures. Out-of-scope repos, unknown paths, and oversized requests are handled without raising into the loop.
 
@@ -464,6 +483,7 @@ These are settings. Every model request counts toward the request cap, including
 - Seed context with the overview and the top hits plus a compact one-hop neighborhood. On small budgets, include the source of the top hits so simple questions finish in one or two requests
 - Tell the model how many requests remain and ask it to batch independent tool calls
 - System prompt with a short playbook per question kind. For flows: find the entry point, follow it forward, read each hop, and check callbacks, hooks, jobs, and templates
+- Add the `ask_user` tool, which ends the turn with a clarification
 - Run independent tool calls from one turn concurrently and return results in call order
 - Enforce request, tool, token, and time budgets. Reserve enough for a final answer
 - If the model replies in plain text, ask once for a submission. If it does so again, treat the text as a draft and run the same checks

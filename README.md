@@ -11,7 +11,7 @@ Ingest is implemented. Ticket I0 froze the ingest contract below, and the langua
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`. The source snapshot is collected and masked in `app/engine/source/`. Repo-scoped search lives in `app/engine/retrieval/`.
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`. The source snapshot is collected and masked in `app/engine/source/`. Repo-scoped search lives in `app/engine/retrieval/`. The tools that expose it to a language model live in `app/engine/agent/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
 - Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
@@ -100,6 +100,15 @@ Keyword search splits `camelCase` and `snake_case`, so `user profile` finds `loa
 The vector index needs Cypher 25 and in-index filtering, which current AuraDB instances support. On startup, an older `code_chunk_embedding` index without the `repo_id` filter is dropped and rebuilt from the stored embeddings.
 
 Each repo records the index version and embedding model it was ingested with. Repos ingested before the latest index version must be ingested again before they can be queried.
+
+### Agent tools
+
+`Toolbox` in `app/engine/agent/` offers those functions to a language model as nine tools: `repo_overview`, `list_files`, `search_code`, `grep_code`, `find_symbol`, `read_code`, `explore_graph`, `find_references`, and `update_notes`. Nothing calls it yet; the investigation loop comes next.
+
+- It is created for the pinned repos of one query, so no call can reach another repo. The tools only read.
+- Each piece of code it shows gets an id such as `E7`, which stands for a repo, commit, path, and line range. Answers will cite these ids.
+- Results are capped, and a cut result says how to get the rest.
+- A bad argument, an unknown path, or a failed lookup comes back as an error message for the model, not as an exception.
 
 See `ticket_file.md` for the ingest tickets and `retrieval_ticket_file.md` for the retrieval tickets. Retrieval work lands on `feature/code-retrieval`.
 
