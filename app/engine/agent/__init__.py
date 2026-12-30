@@ -1,4 +1,12 @@
-from app.engine.agent.answer import Answer, Citation, Clarification, FlowStep, UserQuestion
+from app.engine.agent.answer import (
+    Answer,
+    Citation,
+    Clarification,
+    FlowStep,
+    RunUsage,
+    UserQuestion,
+    result_json,
+)
 from app.engine.agent.evidence import Evidence, EvidenceRegistry
 from app.engine.agent.loop import (
     PLAN_BUDGET,
@@ -6,9 +14,9 @@ from app.engine.agent.loop import (
     Investigation,
     InvestigationFailed,
     Mode,
-    RunUsage,
     Step,
 )
+from app.engine.agent.memory import Memory, dump_memory, load_memory
 from app.engine.agent.plan import Impact, Plan, PlanFile, PlanStep
 from app.engine.agent.tools import Notes, Toolbox, ToolOutcome
 
@@ -24,6 +32,7 @@ __all__ = [
     "Impact",
     "Investigation",
     "InvestigationFailed",
+    "Memory",
     "Mode",
     "Notes",
     "Plan",
@@ -34,4 +43,7 @@ __all__ = [
     "ToolOutcome",
     "Toolbox",
     "UserQuestion",
+    "dump_memory",
+    "load_memory",
+    "result_json",
 ]

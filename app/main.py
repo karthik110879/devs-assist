@@ -14,6 +14,9 @@ from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.engine.graph.schema import ensure_schema as ensure_graph_schema
+from app.engine.query import QueryRunner
+from app.engine.retrieval.source import SourceReader
+from app.engine.store.conversations import fail_interrupted_queries
 from app.engine.store.postgres import fail_interrupted_ingests
 from app.engine.store.schema import ensure_schema
 
@@ -39,6 +42,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.warning("Marked %d interrupted repo ingest(s) as failed", interrupted)
         except Exception:
             logger.exception("Failed to clean up interrupted ingests")
+        try:
+            interrupted = await fail_interrupted_queries(postgres.pool)
+            if interrupted:
+                logger.warning("Marked %d interrupted queries as failed", interrupted)
+        except Exception:
+            logger.exception("Failed to clean up interrupted queries")
+    app.state.source_reader = SourceReader(postgres.pool)
+    app.state.query_runner = QueryRunner()
     neo4j = cast(Neo4jConnector, registry.get("neo4j"))
     if neo4j.driver is not None:
         try:
@@ -52,6 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # First, because a query that is stopped still has to be marked in Postgres.
+        await app.state.query_runner.stop(postgres.pool)
         await registry.stop()
 
 

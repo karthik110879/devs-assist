@@ -1,8 +1,8 @@
 """An implementation plan: how the model submits it, what it becomes, and its Markdown form."""
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from uuid import UUID
@@ -48,6 +48,11 @@ class PlanFileArguments(Arguments):
         default="",
         description="Suggested code for modify and create: the changed or new parts, not the whole "
         f"file. At most {MAX_FILE_CODE_CHARS} characters. No Markdown fence and no evidence ids.",
+    )
+    code_from_step: int | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Number of the step in the earlier plan whose code for this file stays exactly "
+        "as it is. Leave code empty then.",
     )
     repo: Name | SkipJsonSchema[None] = Field(default=None, description=_REPO)
 
@@ -124,8 +129,9 @@ START_PLAN = Tool(
 SUBMIT_PLAN = "submit_plan"
 
 
-def submit_plan_tool(aliases: Iterable[str]) -> Tool:
-    """The model only names a repo when there are two to choose from."""
+def submit_plan_tool(aliases: Iterable[str], *, revises: bool = False) -> Tool:
+    """The model only sees the fields that apply: a repo if there are two, and `code_from_step` if
+    there is an earlier plan."""
     schema = portable_schema(SubmitPlanArguments)
     names = list(aliases)
     fields = schema["properties"]
@@ -136,6 +142,8 @@ def submit_plan_tool(aliases: Iterable[str]) -> Tool:
             item["required"].append("repo")
         else:
             del item["properties"]["repo"]
+    if not revises:
+        del step_files["items"]["properties"]["code_from_step"]
     return Tool(
         SUBMIT_PLAN,
         "Give the finished implementation plan and end the investigation. Read the code you want "
@@ -188,6 +196,44 @@ class Plan:
     acceptance_criteria: tuple[str, ...] = ()
     assumptions: tuple[str, ...] = ()
     open_questions: tuple[str, ...] = ()
+
+
+def rewrite_texts(
+    plan: Plan, rewrite: Callable[[str], str], rewrite_code: Callable[[str], str] = str
+) -> Plan:
+    """Apply a change to every text of a plan. Items that end up empty are left out."""
+
+    def items(texts: Iterable[str]) -> tuple[str, ...]:
+        return tuple(text for item in texts if (text := rewrite(item)))
+
+    def required(text: str) -> str:
+        return rewrite(text) or "Not stated."
+
+    # Arguments are evaluated in this order. Citations are numbered by it, so it has to match
+    # `render_plan`.
+    return Plan(
+        title=required(plan.title),
+        goal=required(plan.goal),
+        current_behavior=required(plan.current_behavior),
+        approach=required(plan.approach),
+        alternatives=items(plan.alternatives),
+        steps=tuple(
+            replace(
+                step,
+                description=required(step.description),
+                files=tuple(replace(file, code=rewrite_code(file.code)) for file in step.files),
+            )
+            for step in plan.steps
+        ),
+        api_and_data_changes=items(plan.api_and_data_changes),
+        impact=tuple(replace(item, effect=required(item.effect)) for item in plan.impact),
+        risks=items(plan.risks),
+        edge_cases=items(plan.edge_cases),
+        tests=items(plan.tests),
+        acceptance_criteria=items(plan.acceptance_criteria),
+        assumptions=items(plan.assumptions),
+        open_questions=items(plan.open_questions),
+    )
 
 
 def render_plan(plan: Plan, repo_names: Mapping[UUID, str]) -> str:

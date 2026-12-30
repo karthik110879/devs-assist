@@ -54,6 +54,12 @@ MARK_EXHAUSTED = f"""
 """
 
 
+COUNT_TODAY = f"""
+    SELECT requests FROM llm_usage
+    WHERE provider = $1 AND model = $2 AND day = {_TODAY}
+"""
+
+
 class LimitedModel:
     """Wraps one adapter. A limit of 0 is off."""
 
@@ -108,6 +114,13 @@ class LimitedModel:
             await self._sleep(wait)
             attempt += 1
 
+    async def requests_left(self) -> int | None:
+        """How many requests today's limit still allows, or None if there is no limit."""
+        if not self._per_day:
+            return None
+        used = await self._query_usage(COUNT_TODAY, self.provider, self.model)
+        return max(0, self._per_day - (used or 0))
+
     async def check(self) -> None:
         await self._adapter.check()
 
@@ -145,14 +158,17 @@ class LimitedModel:
             logger.warning("Could not record that the %s daily quota is used up", self.provider)
 
     async def _update_usage(self, statement: str) -> int | None:
+        return await self._query_usage(statement, self.provider, self.model, self._per_day)
+
+    async def _query_usage(self, statement: str, *args: object) -> int | None:
         pool = self._pool()
         if pool is None:
             raise LLMUsageUnavailable(self.provider, code="postgres_unavailable")
         try:
             async with asyncio.timeout(_USAGE_TIMEOUT_SECONDS):
-                return await pool.fetchval(statement, self.provider, self.model, self._per_day)
+                return await pool.fetchval(statement, *args)
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as error:
-            logger.warning("LLM usage update failed: %s", type(error).__name__)
+            logger.warning("LLM usage query failed: %s", type(error).__name__)
             raise LLMUsageUnavailable(self.provider, code="postgres_unavailable") from None
 
     def _retry_wait(self, error: LLMError, attempt: int) -> float | None:

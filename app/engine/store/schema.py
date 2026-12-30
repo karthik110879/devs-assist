@@ -74,6 +74,41 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (provider, model, day)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS conversations (
+        conversation_id UUID PRIMARY KEY,
+        repo_ids UUID[] NOT NULL CHECK (cardinality(repo_ids) BETWEEN 1 AND 2),
+        snapshots JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    # `evidence` holds what the next turn needs to know, as `Memory` in the agent describes it.
+    """
+    CREATE TABLE IF NOT EXISTS queries (
+        query_id UUID PRIMARY KEY,
+        conversation_id UUID NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+        request JSONB NOT NULL,
+        status TEXT NOT NULL
+            CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+        steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+        result JSONB,
+        evidence JSONB,
+        usage JSONB,
+        error TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        started_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        finished_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS queries_one_active
+    ON queries (conversation_id) WHERE status IN ('queued', 'running')
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS queries_by_conversation ON queries (conversation_id, created_at)
+    """,
 )
 
 

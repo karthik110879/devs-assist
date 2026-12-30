@@ -1,7 +1,7 @@
 """Check a draft against the evidence registry, and turn its evidence ids into citations."""
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from app.engine.agent.answer import (
@@ -34,6 +34,8 @@ _NUMBER = re.compile(
     r"([ \t]?)((?:[\w.]{0,80}\w)?)((?:\[[1-9]\d{0,2}(?:\s*[,\u2013-]\s*\d{1,3})*\])+)"
     r"(?:\([^\s()]*\))?"
 )
+_CITED = re.compile(r"([ \t]?)\[(\d{1,3})\]")
+_CITED_ALONE = re.compile(r"(?<!\w)([ \t]?)\[(\d{1,3})\]")
 _MARKER_IN_CODE = re.compile(r"[ \t]?(?<![\w\])])\[\s*(E\d+(?!\w)[^\[\]\n]*)\]")
 _SEPARATOR = re.compile(r"\s*(?:[,;&]|\band\b)\s*|\s+")
 _ITEM = re.compile(r"(E\d+)(?::L?(\d{1,9})(?:[\u2013-]L?(\d{1,9}))?)?")
@@ -67,6 +69,44 @@ def cited_places(draft: Draft, evidence: EvidenceRegistry) -> dict[str, Place]:
     grounding = Grounding(evidence, {})
     grounding.run(draft)
     return grounding.places
+
+
+def with_evidence_ids(text: str, refs: Sequence[str | None], *, after_words: bool = True) -> str:
+    """Turn citation numbers back into evidence ids. A number whose evidence is gone is removed.
+
+    In checked text every other number in brackets was removed or put in backticks. In a user's own
+    text, `items[1]` is code, so `after_words` is then false.
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        number = int(match[2])
+        if not 1 <= number <= len(refs):
+            return match[0]
+        ref = refs[number - 1]
+        return f"{match[1]}[{ref}]" if ref else ""
+
+    pattern = _CITED if after_words else _CITED_ALONE
+    return _outside_code(text, lambda prose: pattern.sub(replace, prose))
+
+
+def keep_known_ids(text: str, evidence: EvidenceRegistry) -> str:
+    """Remove the ids of evidence that no longer exists."""
+
+    def replace(match: re.Match[str]) -> str:
+        items = [item for item in _SEPARATOR.split(match[2].strip()) if item]
+        kept = [item for item in items if evidence.get(item.partition(":")[0])]
+        return f"{match[1]}[{', '.join(kept)}]" if kept else ""
+
+    return _outside_code(text, lambda prose: _MARKER.sub(replace, prose))
+
+
+def _outside_code(text: str, change: Callable[[str], str]) -> str:
+    parts: list[str] = []
+    position = 0
+    for match in _CODE.finditer(text):
+        parts += [change(text[position : match.start()]), match.group(0)]
+        position = match.end()
+    return "".join([*parts, change(text[position:])])
 
 
 def without_markers(text: str) -> str:

@@ -3,7 +3,7 @@
 import logging
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -20,6 +20,7 @@ from app.engine.agent.plan import (
     PlanStep,
     SubmitPlanArguments,
     render_plan,
+    rewrite_texts,
 )
 from app.engine.agent.render import clip, name_list, safe_name
 from app.engine.agent.tools import Toolbox
@@ -56,10 +57,18 @@ class CheckedPlan:
 
 
 async def check_plan(
-    given: SubmitPlanArguments, toolbox: Toolbox, stop_reason: StopReason, *, can_read: bool
+    given: SubmitPlanArguments,
+    toolbox: Toolbox,
+    stop_reason: StopReason,
+    *,
+    can_read: bool,
+    earlier: Plan | None = None,
 ) -> CheckedPlan:
-    """Raises if Postgres fails. Without Neo4j, the plan says that callers were not checked."""
-    return await _PlanCheck(given, toolbox, can_read).run(stop_reason)
+    """Raises if Postgres fails. Without Neo4j, the plan says that callers were not checked.
+
+    `earlier` is the plan that this one may keep code from.
+    """
+    return await _PlanCheck(given, toolbox, can_read, earlier).run(stop_reason)
 
 
 @dataclass
@@ -92,10 +101,13 @@ class _RepoState:
 
 
 class _PlanCheck:
-    def __init__(self, given: SubmitPlanArguments, toolbox: Toolbox, can_read: bool) -> None:
+    def __init__(
+        self, given: SubmitPlanArguments, toolbox: Toolbox, can_read: bool, earlier: Plan | None
+    ) -> None:
         self._given = given
         self._toolbox = toolbox
         self._can_read = can_read
+        self._earlier = earlier
         self._repos: list[_RepoState] = []
         self._problems: dict[str, None] = {}
         self._limitations: dict[str, None] = {}
@@ -128,7 +140,7 @@ class _PlanCheck:
         )
 
         grounding = Grounding(toolbox.evidence, toolbox.aliases)
-        plan = _cite(draft, grounding)
+        plan = rewrite_texts(draft, grounding.rewrite, grounding.clean_code)
         limitations = [grounding.rewrite(item) for item in given.limitations]
         current = Grounding(toolbox.evidence, toolbox.aliases)
         current.rewrite(given.current_behavior)
@@ -240,16 +252,19 @@ class _PlanCheck:
             return self._drop(where, path)
 
         symbols: tuple[str, ...] = tuple(given.symbols)
-        code = self._code(where, path, given.code) if action != "delete" else ""
+        kept = self._kept_code(where, state, path, given)
+        code = self._code(where, path, kept or given.code) if action != "delete" else ""
+        is_kept = code in self._earlier_code(state, path).values()
         if action != "create" and state.is_original(path):
             symbols = self._symbols(where, state, path, given.symbols)
             if action == "modify":
                 self._note_changes(where, state, path, symbols, code)
             if code:
-                self._check_was_read(where, state, path, symbols)
+                self._check_was_read(where, state, path, symbols, ever=is_kept)
         elif action != "create" and path in state.unstored and path not in state.created:
             self._limit(f"The content of {_show(path)} is not stored, so it was not read.")
-        if action != "delete" and not code and not given.code and path not in state.unstored:
+        is_missing = not (code or given.code or given.code_from_step)
+        if action != "delete" and is_missing and path not in state.unstored:
             self._problem(f"{where}: add suggested code for {_show(path)}.")
             self._limit(f"{where} has no suggested code for {_show(path)}.")
 
@@ -263,6 +278,28 @@ class _PlanCheck:
             state.created.discard(path)
             state.deleted.add(path)
         return PlanFile(state.repo.repo_id, path, action, symbols, code)
+
+    def _earlier_code(self, state: _RepoState, path: str) -> dict[int, str]:
+        """Code that the earlier plan suggests for a file, by step."""
+        return {
+            step.order: file.code
+            for step in (self._earlier.steps if self._earlier else ())
+            for file in step.files
+            if (file.repo_id, file.path) == (state.repo.repo_id, path) and file.code
+        }
+
+    def _kept_code(self, where: str, state: _RepoState, path: str, given: PlanFileArguments) -> str:
+        number = given.code_from_step
+        if number is None or given.code:
+            return ""
+        code = self._earlier_code(state, path).get(number, "")
+        if not code:
+            self._problem(
+                f"{where}: step {number} of the earlier plan has no code for {_show(path)}. Write "
+                "the code instead."
+            )
+            self._limit(f"{where} has no suggested code for {_show(path)}.")
+        return code
 
     def _drop(self, where: str, path: str) -> None:
         self._lost_files = True
@@ -339,9 +376,10 @@ class _PlanCheck:
             self._changed[title] = Place(evidence, row["start_line"], row["end_line"])
 
     def _check_was_read(
-        self, where: str, state: _RepoState, path: str, symbols: Sequence[str]
+        self, where: str, state: _RepoState, path: str, symbols: Sequence[str], *, ever: bool
     ) -> None:
-        read = self._toolbox.evidence.lines_read(state.repo, path)
+        """New code needs a look at the file in this turn. Kept code may rely on an earlier one."""
+        read = self._toolbox.evidence.lines_read(state.repo, path, ever=ever)
         rows = [_match(name, path, state.symbols.get(path, [])) for name in symbols]
         unread = [
             row["qualified_name"].removeprefix(f"{path}::")
@@ -449,43 +487,6 @@ class _PlanCheck:
                 self._limit("The changed code has more users than could be listed.")
             found += [item for item in callers if not item.target.startswith(f"{item.path}::")]
         return found
-
-
-def _cite(plan: Plan, grounding: Grounding) -> Plan:
-    """Number the citations of every section, in the order in which they are shown."""
-
-    def items(texts: Iterable[str]) -> tuple[str, ...]:
-        return tuple(text for item in texts if (text := grounding.rewrite(item)))
-
-    def required(text: str) -> str:
-        return grounding.rewrite(text) or "Not stated."
-
-    # Arguments are evaluated in this order, which has to match `render_plan`.
-    return Plan(
-        title=required(plan.title),
-        goal=required(plan.goal),
-        current_behavior=required(plan.current_behavior),
-        approach=required(plan.approach),
-        alternatives=items(plan.alternatives),
-        steps=tuple(
-            replace(
-                step,
-                description=required(step.description),
-                files=tuple(
-                    replace(file, code=grounding.clean_code(file.code)) for file in step.files
-                ),
-            )
-            for step in plan.steps
-        ),
-        api_and_data_changes=items(plan.api_and_data_changes),
-        impact=tuple(replace(item, effect=required(item.effect)) for item in plan.impact),
-        risks=items(plan.risks),
-        edge_cases=items(plan.edge_cases),
-        tests=items(plan.tests),
-        acceptance_criteria=items(plan.acceptance_criteria),
-        assumptions=items(plan.assumptions),
-        open_questions=items(plan.open_questions),
-    )
 
 
 def _clean_path(path: str) -> str | None:

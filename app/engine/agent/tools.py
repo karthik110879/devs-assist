@@ -29,11 +29,12 @@ from app.engine.agent.arguments import (
     portable_schema,
     read_call,
 )
-from app.engine.agent.evidence import EvidenceRegistry
+from app.engine.agent.evidence import Evidence, EvidenceRegistry
 from app.engine.agent.render import (
     Page,
     clip,
     name_list,
+    number_lines,
     render_files,
     render_grep,
     render_hits,
@@ -294,6 +295,24 @@ class Toolbox:
     def forget_results(self) -> None:
         """Let calls run again, for when the model no longer has the earlier results."""
         self._saved.clear()
+
+    async def show_again(self, evidence: Sequence[Evidence], limit: int = READ_CHARS) -> str:
+        """Show code from earlier turns under its old ids. Parts that do not fit are left out."""
+        page = Page(self.evidence, limit, self.aliases)
+        try:
+            for item in evidence:
+                lines = range(item.start_line, item.end_line + 1)
+                if self.evidence.lines_read(item.repo, item.path).issuperset(lines):
+                    continue
+                text = (await self.reader.load(item.repo, [item.path])).get(item.path)
+                code = text.lines[item.start_line - 1 : item.end_line] if text else []
+                size = sum(len(line) + 1 for line in number_lines(item.start_line, code))
+                if len(code) == len(lines) and size + len(item.path) + 100 < page.room:
+                    page.add_code(item.repo, item.path, item.start_line, code, symbol=item.symbol)
+        except Exception as error:
+            # The model can still read the code itself. The error could quote source text.
+            logger.warning("Earlier code could not be shown: %s", type(error).__name__)
+        return page.text
 
     async def run(self, call: ToolCall) -> ToolOutcome:
         """Answer one call. Only cancellation is raised; every failure becomes a result."""

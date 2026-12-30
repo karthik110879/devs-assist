@@ -37,6 +37,10 @@ class LLMConnector(Connector):
     def model(self) -> ChatModel | None:
         return self._model
 
+    async def requests_left(self) -> int | None:
+        """How many requests today's limit still allows, or None if there is no limit."""
+        return await self._model.requests_left() if self._model is not None else None
+
     async def connect(self) -> None:
         if not self._settings.llm_configured:
             logger.info("LLM is not configured; skipping client setup")
@@ -60,9 +64,7 @@ class LLMConnector(Connector):
             raise ConnectorNotConfigured
         if self._model is None:
             raise RuntimeError("LLM client is not available")
-        if self._lookup is None or (
-            self._lookup.done() and self._clock() >= self._lookup_expires
-        ):
+        if self._lookup is None or (self._lookup.done() and self._clock() >= self._lookup_expires):
             self._lookup = asyncio.create_task(self._look_up(self._model))
         # Shielded, so a lookup slower than the health timeout still finishes for the next check.
         error = await asyncio.shield(self._lookup)

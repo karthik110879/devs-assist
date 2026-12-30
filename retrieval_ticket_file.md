@@ -131,11 +131,13 @@ Queries are asynchronous for the same reason ingest is: an investigation can tak
     "confidence": "high",
     "limitations": [],
     "usage": {"turns": 6, "tool_calls": 11, "input_tokens": 48000, "output_tokens": 2100, "stop_reason": "answered"}
-  }
+  },
+  "error": null
 }
 ```
 
 - `status`: `queued` → `running` → `completed` | `failed` | `cancelled`.
+- `error`: why a query failed, otherwise null. Added with Q11, as agreed, because a failed query could not say why.
 - `kind`: `answer` | `plan` | `clarification` | `not_found`.
 - `flow`: filled for flow questions. `basis` is `code` | `graph_exact` | `graph_heuristic` | `inferred`.
 - `confidence`: `high` | `medium` | `low`.
@@ -616,7 +618,30 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q11 – Conversations and query API
 
+**Status**: implemented and tested with scripted replies. The storage is also tested on the real Postgres. A question and a follow-up on a real model are still open, and run together with the Q12 sample
+
 **Description**: Expose the system over HTTP and support follow-ups.
+
+**Layout**:
+
+- `app/modules/query/`: the five endpoints
+- `app/engine/query.py`: runs queries in the background, saves progress, and stops them
+- `app/engine/agent/memory.py`: what a conversation keeps, and what it tells the next run
+- `app/engine/store/conversations.py`: the `conversations` and `queries` tables
+
+**Decisions**:
+
+- The memory of a turn is our own text with evidence ids, never provider messages or source lines. It is saved with each completed query. A failed or cancelled query saves none, so the next turn starts from the last completed one
+- Limits: 20 turns and 200 evidence places. The last two turns are kept up to 8,000 characters each. Older ones shrink to the question, the first paragraph, and five citations. No model request is spent on this
+- An evidence id is never used twice in a conversation. Before, ids were counted by how many existed, so dropping old evidence could have given a kept id to other code
+- Dependency files that the repo overview summarizes can be cited, but no longer count as read when a plan changes them
+- The next message after a clarification is the reply. It starts a fresh budget with the saved notes, searches, and evidence, and planning goes on if it had started. The agent asks at most twice per request
+- A revised plan is complete. `code_from_step` keeps the code of a file without writing it again. New or changed code needs the file shown in the same turn
+- After a re-ingest, evidence of that repo is dropped, even for the same commit. The latest plan stays, marked as based on older code
+- Every 2 seconds a run saves its steps, and stops if it was cancelled or its repo changed. Postgres decides each change of status, so a cancel and a finish cannot both win
+- The conversation is checked before the overall cap. With a cap of 1, the `409` could otherwise never appear
+- `GET /conversations/{id}` leaves out the steps of each turn. Cancelling a finished query returns `200` and changes nothing
+- One server process per database, as for ingest
 
 **Tasks**:
 

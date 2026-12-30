@@ -241,7 +241,8 @@ def render_overview(page: Page, overview: RepoOverview, line_counts: Mapping[str
             unlisted.append(manifest.path)
         else:
             # The packages come from anywhere in the file, so the id covers all of it.
-            evidence_id = page.cite(repo, manifest.path, 1, lines)
+            # The lines themselves are not shown, so this does not count as reading the file.
+            evidence_id = page.cite(repo, manifest.path, 1, lines, shown="listed")
             page.add_list(f"{evidence_id} Dependencies in {safe_name(manifest.path)}", packages)
     if unlisted:
         page.note(f"Dependencies not shown: {name_list(unlisted)}")

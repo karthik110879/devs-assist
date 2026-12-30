@@ -234,3 +234,24 @@ def test_uncounted_requests_are_refused(pool: Any) -> None:
 
     asyncio.run(_ask(_limited(adapter, FakeClock(), pool, per_day=0)))
     assert len(adapter.requests) == 1
+
+
+def test_the_requests_left_today() -> None:
+    pool = FakePostgresPool()
+    model = _limited(FakeChatModel(*_replies(2)), FakeClock(), pool, per_day=2)
+
+    async def run() -> None:
+        assert await model.requests_left() == 2
+        await _ask(model)
+        assert await model.requests_left() == 1
+        # Asking costs nothing, and a lower limit never gives a negative number.
+        pool.llm_usage = dict.fromkeys(pool.llm_usage, 9)
+        assert await model.requests_left() == 0
+
+    asyncio.run(run())
+
+
+def test_the_requests_left_without_a_limit_or_a_database() -> None:
+    assert asyncio.run(_limited(FakeChatModel(), FakeClock()).requests_left()) is None
+    with pytest.raises(LLMUsageUnavailable):
+        asyncio.run(_limited(FakeChatModel(), FakeClock(), per_day=2).requests_left())

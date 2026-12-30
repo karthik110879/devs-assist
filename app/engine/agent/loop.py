@@ -31,6 +31,7 @@ from app.engine.agent.answer import (
     Answer,
     Clarification,
     Draft,
+    RunUsage,
     StopReason,
     one_lower,
     read_answer,
@@ -41,6 +42,7 @@ from app.engine.agent.answer import (
 from app.engine.agent.arguments import ToolInputError, read_call
 from app.engine.agent.citations import ground
 from app.engine.agent.context import SeedError, build_restart, build_seed, estimate_tokens
+from app.engine.agent.memory import Conversation, Memory
 from app.engine.agent.plan import (
     START_PLAN,
     SUBMIT_PLAN,
@@ -121,15 +123,6 @@ class Step:
     duration_ms: int
 
 
-@dataclass
-class RunUsage:
-    turns: int = 0
-    """Model requests, counting retries."""
-    tool_calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-
-
 @dataclass(frozen=True)
 class _Next:
     """What to tell the model in the next request."""
@@ -161,6 +154,7 @@ class Investigation:
     """One question or change request.
 
     In `auto` mode the model decides whether to plan. The limits then rise to `plan_budget`.
+    `memory` is what the last finished turn of the same conversation left behind.
     `steps`, `usage`, and the toolbox stay readable after a failure or cancel.
     """
 
@@ -175,29 +169,31 @@ class Investigation:
         plan_budget: Budget = PLAN_BUDGET,
         focus_paths: Sequence[str] = (),
         allow_clarification: bool = True,
+        memory: Memory | None = None,
         on_step: Callable[[Step], None] | None = None,
     ) -> None:
         self.steps: list[Step] = []
         self.usage = RunUsage()
         self.toolbox = toolbox
-        self._question = question
+        self._conversation = Conversation(
+            question, toolbox, memory, mode=mode, focus_paths=focus_paths
+        )
         self._model = model
         self._mode = mode
         self._is_planning = mode == "plan"
         self._budget = plan_budget if self._is_planning else budget or Budget()
         self._plan_budget = plan_budget
-        self._focus_paths = focus_paths
         self._on_step = on_step
-        self._can_ask = allow_clarification
+        self._can_ask = allow_clarification and self._conversation.may_ask
         # These two never change during a run. Providers check that earlier reasoning still
         # belongs to the same prompt and tools, and reject the request if it does not.
-        self._system = prompts.system_prompt(mode, allow_clarification)
+        self._system = prompts.system_prompt(mode, self._can_ask)
         self._tools = (
             *toolbox.definitions,
             *([SUBMIT_ANSWER] if mode != "plan" else []),
             *([START_PLAN] if mode == "auto" else []),
-            *([submit_plan_tool(toolbox.aliases.values())] if mode != "answer" else []),
-            *([ASK_USER] if allow_clarification else []),
+            *([self._plan_tool()] if mode != "answer" else []),
+            *([ASK_USER] if self._can_ask else []),
         )
         self._fixed_tokens = estimate_tokens(self._system, *map(str, self._tools))
         self._history = _History(tokens=self._fixed_tokens)
@@ -205,7 +201,7 @@ class Investigation:
         self._limits = _Limits(0.0, 0.0)
         self._asked_to_submit = False
         self._has_reply = False
-        self._searches: set[str] = set()
+        self._searches: set[str] = set(self._conversation.searches)
         self._corrections = 0
         self._reviews = 0
         self._rejected: tuple[object, Review] | None = None
@@ -216,7 +212,9 @@ class Investigation:
         """Investigate once. Raises InvestigationFailed, or CancelledError when cancelled."""
         self._started = _now()
         self._limits = self._new_limits()
-        ending = await self._investigate()
+        if self._conversation.is_planning and self._mode == "auto":
+            self._start_planning()
+        ending = self._conversation.with_notices(await self._investigate(), self._is_planning)
         logger.info(
             "Investigation ended: %s after %d requests, %d tool calls, %d tokens",
             ending.stop_reason,
@@ -225,6 +223,16 @@ class Investigation:
             self._tokens_used,
         )
         return ending
+
+    def remember(self, ending: Answer | Clarification) -> Memory:
+        """What the next turn of the conversation needs from this one."""
+        return self._conversation.remember(
+            ending, is_planning=self._is_planning, searches=self._searches
+        )
+
+    def _plan_tool(self) -> Tool:
+        revises = self._conversation.plan is not None
+        return submit_plan_tool(self.toolbox.aliases.values(), revises=revises)
 
     def _new_limits(self) -> _Limits:
         seconds = self._budget.seconds
@@ -255,9 +263,12 @@ class Investigation:
             seed = await build_seed(
                 self._run_tool,
                 self.toolbox,
-                self._question,
-                self._focus_paths,
+                self._conversation.request,
+                self._conversation.focus_paths,
                 include_source=self._budget.requests <= SMALL_BUDGET_REQUESTS,
+                earlier=self._conversation.earlier(),
+                query=self._conversation.query,
+                again=self._conversation.code_to_show(),
             )
         except SeedError:
             raise InvestigationFailed(REPO_UNREADABLE) from None
@@ -300,7 +311,11 @@ class Investigation:
         size = history.tokens + _size(results, remarks)
         if results and size > budget.context_tokens:
             restart = build_restart(
-                self.toolbox, self._question, results, budget.context_tokens // 2
+                self.toolbox,
+                self._conversation.request,
+                results,
+                budget.context_tokens // 2,
+                self._conversation.earlier(),
             )
             self.toolbox.forget_results()
             history = self._history = _History(tokens=self._fixed_tokens)
@@ -439,7 +454,10 @@ class Investigation:
                     self._start_planning()
                     started.add(position)
                 if call.name == ASK_USER.name and self._can_ask:
-                    return read_questions(call)
+                    questions = read_questions(call)
+                    if self._mode == "auto" and any(x.name == START_PLAN.name for x in calls):
+                        self._start_planning()
+                    return questions
             except ToolInputError as error:
                 refused[position] = str(error)
 
@@ -561,7 +579,11 @@ class Investigation:
     async def _check_plan(self, given: SubmitPlanArguments) -> CheckedPlan:
         try:
             return await check_plan(
-                given, self.toolbox, self._stop_reason, can_read=self._can_research()
+                given,
+                self.toolbox,
+                self._stop_reason,
+                can_read=self._can_research(),
+                earlier=self._conversation.plan,
             )
         except Exception as error:
             # The error could quote source text.
@@ -587,13 +609,16 @@ class Investigation:
         return is_risky and self._can_research()
 
     async def _review(self, submitted: Draft | CheckedPlan) -> Review | None:
+        request = self._conversation.for_review()
         try:
             if isinstance(submitted, CheckedPlan):
                 system = prompts.PLAN_REVIEW_SYSTEM
-                messages = await plan_review_messages(self._question, submitted, self.toolbox)
+                messages = await plan_review_messages(
+                    request, submitted, self.toolbox, self._conversation.plan
+                )
             else:
                 system = prompts.REVIEW_SYSTEM
-                messages = await review_messages(self._question, submitted, self.toolbox)
+                messages = await review_messages(request, submitted, self.toolbox)
             reply = await self._complete(system, messages, (SUBMIT_REVIEW,))
         except Exception as error:
             # The result stands without a review. The error could quote source text.

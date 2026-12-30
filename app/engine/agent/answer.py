@@ -1,13 +1,13 @@
 """How an investigation ends: the two finishing tools and what they produce."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from typing import Annotated, Literal, get_args
+from dataclasses import asdict, dataclass, replace
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field, StringConstraints
+from pydantic import BeforeValidator, Field, StringConstraints, TypeAdapter
 
-from app.connectors.llm.base import Tool, ToolCall
+from app.connectors.llm.base import ChatModel, Tool, ToolCall
 from app.engine.agent.arguments import (
     Arguments,
     Confidence,
@@ -154,6 +154,48 @@ class Answer:
 class Clarification:
     questions: tuple[UserQuestion, ...]
     stop_reason: Literal["needs_input"] = "needs_input"
+    limitations: tuple[str, ...] = ()
+
+
+@dataclass
+class RunUsage:
+    turns: int = 0
+    """Model requests, counting retries."""
+    tool_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+_ANSWER = TypeAdapter(Answer)
+
+
+def result_json(
+    ending: Answer | Clarification, usage: RunUsage, model: ChatModel
+) -> dict[str, Any]:
+    """The `result` object of the query contract."""
+    result: dict[str, Any] = {
+        "kind": "clarification",
+        "answer": None,
+        "flow": [],
+        "plan": None,
+        "clarifications": [],
+        "citations": [],
+        "confidence": None,
+        "limitations": list(ending.limitations),
+    }
+    if isinstance(ending, Answer):
+        given = _ANSWER.dump_python(ending, mode="json")
+        result |= {key: given[key] for key in result if key in given}
+        result["answer"] = ending.text
+    else:
+        result["clarifications"] = [item.model_dump() for item in ending.questions]
+    result["usage"] = {
+        **asdict(usage),
+        "stop_reason": ending.stop_reason,
+        "provider": model.provider,
+        "model": model.model,
+    }
+    return result
 
 
 def read_answer(call: ToolCall, stop_reason: StopReason) -> Draft:

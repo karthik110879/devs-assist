@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LlmProvider = Literal["gemini", "openai", "anthropic"]
@@ -57,6 +57,19 @@ class Settings(BaseSettings):
     # 0 turns a limit off. The defaults match the Gemini free tier.
     llm_requests_per_minute: int = Field(default=5, ge=0)
     llm_requests_per_day: int = Field(default=20, ge=0)
+
+    # The defaults fit the Gemini free tier.
+    query_answer_max_requests: int = Field(default=5, ge=1)
+    query_answer_max_tool_calls: int = Field(default=20, ge=1)
+    query_answer_max_seconds: float = Field(default=180.0, gt=0)
+    query_answer_review_rounds: int = Field(default=0, ge=0)
+    query_plan_max_requests: int = Field(default=8, ge=1)
+    query_plan_max_tool_calls: int = Field(default=30, ge=1)
+    query_plan_max_seconds: float = Field(default=300.0, gt=0)
+    query_plan_review_rounds: int = Field(default=1, ge=0)
+    query_max_tokens: int = Field(default=400_000, ge=10_000)
+    query_max_context_tokens: int = Field(default=100_000, ge=10_000)
+    query_max_concurrent: int = Field(default=1, ge=1)
 
     @field_validator(
         "neo4j_uri",
@@ -213,6 +226,26 @@ class Settings(BaseSettings):
     def _blank_llm_per_day_to_default(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return 20
+        return value
+
+    @field_validator(
+        "query_answer_max_requests",
+        "query_answer_max_tool_calls",
+        "query_answer_max_seconds",
+        "query_answer_review_rounds",
+        "query_plan_max_requests",
+        "query_plan_max_tool_calls",
+        "query_plan_max_seconds",
+        "query_plan_review_rounds",
+        "query_max_tokens",
+        "query_max_context_tokens",
+        "query_max_concurrent",
+        mode="before",
+    )
+    @classmethod
+    def _blank_query_limit_to_default(cls, value: object, info: ValidationInfo) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return cls.model_fields[str(info.field_name)].default
         return value
 
     @property

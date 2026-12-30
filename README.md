@@ -1,6 +1,6 @@
 # devs-assist
 
-Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
+A service that indexes git repositories into Neo4j, answers questions about the code, and plans changes to it. Every claim about the code comes with the file and lines behind it.
 
 Ingest is implemented. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, write the graph, and embed chunks in the background. A successful repo is `ready` only after vectors are stored. The pipeline then sets the job to `ready`, `partial`, or `failed`. Neo4j must be configured for graph write and embedding. Re-ingest of the same `(git_url, branch)` reuses `repo_id` and replaces the graph. Overlapping ingest and delete of a running repo return `409`. `DELETE` removes Neo4j nodes, Postgres rows, and leftover workspaces.
 
@@ -14,7 +14,7 @@ Ingest is implemented. Ticket I0 froze the ingest contract below, and the langua
 Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`. The source snapshot is collected and masked in `app/engine/source/`. Repo-scoped search lives in `app/engine/retrieval/`. The tools that expose it to a language model live in `app/engine/agent/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
-- Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
+- Ingest HTTP lives in `app/modules/ingest/`, and questions in `app/modules/query/`. Both call `app/engine/`
 - Modules never import each other
 - `engine` must not import FastAPI and receives connectors as arguments so background workers can reuse it
 - Routes get connectors through FastAPI dependencies, never global instances
@@ -25,7 +25,7 @@ The display name comes from `APP_NAME` in settings (`app_name`, default `devs-as
 
 ## Ingest contract (frozen)
 
-This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo tokens, and the query API come later. Query depends on ingest reaching `ready`.
+This slice accepts public HTTPS Git URLs only. Users, Git accounts, and private-repo tokens come later. Query depends on ingest reaching `ready`.
 
 ### Endpoints
 
@@ -72,9 +72,61 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 - **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, `REFERENCES`, and chunk links. `REFERENCES` holds framework links, and its `via` says which kind: `route`, `callback`, `association`, `mixin`, `constant`, `view`, `render`, `jsx`, `prop`, `argument`, `template`, `style`, `event`, or `component`. TypeScript interfaces, types, and enums are `Class` nodes with a `declaration` property. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
 - **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, `calls_unresolved`, `references`, and `references_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. A `REFERENCES` edge is `exact` when the code names the target, and `heuristic` when it follows a framework convention. A caller keeps up to 20 unresolved callee names that exist in the repo as `unresolved_calls`. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal. Graph write deletes that repo’s existing nodes in batches, then merges Repo, File, Class, Function, Method, ExternalModule, and CodeChunk nodes on those ids. In Neo4j, source text is stored only on `CodeChunk`. Graph write adds `nodes_written` and `relationships_written`. Embedding writes a vector on each `CodeChunk`, adds `embeddings_written`, and marks the repo `ready`. The first embed may download `EMBEDDING_MODEL`.
 
+### Questions, conversations, and plans
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/v1/query` | Starts a question or change request. Returns `202` with `query_id` and `conversation_id` |
+| `GET /api/v1/query/{query_id}` | Status, steps so far, and the `result`, or an `error` that says why it failed |
+| `POST /api/v1/query/{query_id}/cancel` | Stops the query and returns it. A finished query stays as it is |
+| `GET /api/v1/conversations/{conversation_id}` | Every turn, and the latest plan |
+| `POST /api/v1/search` | Search only, with no language model |
+
+They need Postgres, Neo4j, and repos that are `ready`. Starting a query also needs a language model (step 7 of the setup). The service has no login, so keep it on a trusted network.
+
+Ask a question. The `repo_id` comes from `GET /api/v1/repos`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/query \
+  -H "Content-Type: application/json" \
+  -d '{"question": "How does creating a job work?", "repo_ids": ["<repo_id>"]}'
+```
+
+Repeat this until `status` is `completed`, `failed`, or `cancelled`:
+
+```bash
+curl http://127.0.0.1:8000/api/v1/query/<query_id>
+```
+
+Ask a follow-up, ask for a change, or have the plan revised, all in the same conversation:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/query \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Plan an urgent flag for it", "conversation_id": "<conversation_id>"}'
+```
+
+Search without a language model:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "publish job", "repo_ids": ["<repo_id>"], "path": "app/models", "limit": 5}'
+```
+
+These examples are for bash. In PowerShell, use the forms at http://127.0.0.1:8000/docs instead.
+
+- `mode` is `auto` (default), `answer`, or `plan`. `focus_paths` names files or directories to start from. With `allow_clarification: false` the agent never asks back and states its assumptions.
+- If `result.kind` is `clarification`, send your reply as the next `question` in the same conversation. The agent asks at most twice about one request.
+- A failed or cancelled query leaves no trace in the conversation's memory. The next question builds on the last completed one.
+- If a repo is ingested again, code found earlier is not reused, and the next result says so. If that happens while a query runs, the query fails and can be asked again.
+- One query runs at a time in each conversation (`409`), and `QUERY_MAX_CONCURRENT` limits all of them together (`429`). A used-up daily LLM quota also gives `429`.
+- Deleting a repo deletes every conversation that used it.
+- Queries run inside the server process. On a restart, unfinished ones are marked `failed`. As with ingest, use one server process per Postgres database.
+
 ### Search
 
-`app/engine/retrieval/` has the search functions that the query API will use. There is no search endpoint yet.
+`app/engine/retrieval/` has the search functions behind the query API.
 
 A caller first pins its repos with `open_scope`, which checks that each one is `ready` and up to date. It calls `verify_scope` before returning an answer, because re-ingest replaces the graph in place.
 
@@ -112,12 +164,14 @@ Each repo records the index version and embedding model it was ingested with. Re
 
 ### Investigation loop
 
-`Investigation` in `app/engine/agent/loop.py` answers one question or plans one change. It gives the model a starting context (repo overview, best matches, their links and source), runs the tools the model asks for, and repeats until the model answers or a limit is reached. There is no endpoint for it yet.
+`Investigation` in `app/engine/agent/loop.py` answers one question or plans one change. It gives the model a starting context (repo overview, best matches, their links and source), runs the tools the model asks for, and repeats until the model answers or a limit is reached.
 
 - It returns a checked `Answer`, which can hold a plan, or a `Clarification` with questions for the user.
 - `Budget` limits requests, tool calls, time, and tokens. One request is always kept for the answer.
 - When a limit ends the research, the model answers from what it has and lists what is missing.
 - If the provider fails or the quota runs out, it raises `InvestigationFailed`. The steps, notes, and evidence so far stay available.
+
+`remember` gives the `Memory` for the next turn: earlier questions and results, the places of code that was seen, and the latest plan. It is our own text and never holds source lines, so a conversation can continue after the provider changes. Code is loaded again from Postgres when it is needed.
 
 ### Grounded answers
 
@@ -127,7 +181,7 @@ Every answer is checked before it is returned, however the run ends.
 - An invented or out-of-range citation goes back to the model. If it is still wrong, it is removed, confidence is lowered, and a limitation says so.
 - Steps that rest on guessed links, or on a connection between two repos, are marked and named in the limitations.
 - `not_found` is accepted after two different search tools have run. If the budget does not allow a second one, it comes with low confidence and a limitation.
-- `Budget(review_rounds=1)` adds a second model call that compares riskier answers with the lines they cite, and sends unsupported claims back. It is off by default, because free quotas are small.
+- `Budget(review_rounds=1)` adds a second model call that compares riskier answers with the lines they cite, and sends unsupported claims back. It is off by default for answers, because free quotas are small.
 
 ### Implementation plans
 
@@ -137,6 +191,7 @@ If the user asks for a change, the result is an `Answer` with `kind="plan"`. Its
 - Plans use the larger `PLAN_BUDGET`: 8 requests, 30 tool calls, 5 minutes, and one review.
 - Files to change must exist, and new files must fit the existing directories. The model must read a file before it suggests code for it.
 - The plan must deal with every confirmed caller of the code it changes. Callers it leaves out are listed as not examined, and guessed ones as risks. Dynamic calls can still be missed.
+- In a conversation, a revised plan is always a complete new one. Code that stays the same does not have to be read again, and changed code does.
 - Suggested code is never run. Nothing in the repo is changed.
 
 `pytest -m live_llm tests/live/test_investigation.py` runs two real questions and one plan on the Rails test fixture. A question uses up to 5 requests and the plan up to 8, plus any retries.
@@ -230,7 +285,7 @@ When Neo4j is connected, startup creates uniqueness constraints on node `id`, `r
 
 ### 6. Optional: connect Postgres
 
-Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, and `repo_sources`. It also holds `llm_usage`, the daily count of language model requests. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
+Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`, and `repo_sources`. It also holds `conversations` and `queries`, and `llm_usage`, the daily count of language model requests. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
 
 1. Install and start Postgres locally, or use a hosted Postgres instance.
 2. Create a database and user for this project.
@@ -263,7 +318,7 @@ A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. 
 
 ### 7. Optional: set up a language model
 
-The query API will use a language model to answer questions. Nothing calls it yet, apart from the readiness check. Put a key in `.env`:
+The query API uses a language model to answer questions. It is sent the code that a question needs. Google may use what is sent on the Gemini free tier, so ask only about public repos there. Put a key in `.env`:
 
 ```env
 LLM_PROVIDER=gemini
@@ -280,6 +335,24 @@ LLM_REQUESTS_PER_DAY=20
 - `LLM_REASONING_EFFORT` is `low`, `medium`, `high`, or `xhigh`. Blank uses the model's default.
 - The two request limits default to the Gemini free tier, and `0` turns one off. The minute limit is per app process. The daily count is kept in Postgres and resets at midnight Pacific time. If a daily limit is set and Postgres is unavailable, requests are refused.
 - Rate limits, server errors, and connection failures are tried up to 3 times, and every attempt counts. Timeouts, bad keys, and used-up quotas are not retried.
+
+Limits for one query, with defaults for the Gemini free tier:
+
+```env
+QUERY_ANSWER_MAX_REQUESTS=5
+QUERY_ANSWER_MAX_TOOL_CALLS=20
+QUERY_ANSWER_MAX_SECONDS=180
+QUERY_ANSWER_REVIEW_ROUNDS=0
+QUERY_PLAN_MAX_REQUESTS=8
+QUERY_PLAN_MAX_TOOL_CALLS=30
+QUERY_PLAN_MAX_SECONDS=300
+QUERY_PLAN_REVIEW_ROUNDS=1
+QUERY_MAX_TOKENS=400000
+QUERY_MAX_CONTEXT_TOKENS=100000
+QUERY_MAX_CONCURRENT=1
+```
+
+With 20 requests a day, that is about four answers or two plans. `.env.example` has suggested values for a paid tier. A query that hangs is stopped 60 seconds after its time limit.
 
 The readiness check looks up the model's details without generating text. It remembers a success for 5 minutes and a failure for 30 seconds. `ok` means the key and model name work, not that quota is left.
 
@@ -366,7 +439,7 @@ Run the live tests after changing the graph schema, an edge write, or a search q
 pytest -m live
 ```
 
-They use the Neo4j instance in `.env`, apply the current schema, write a few thousand temporary nodes under random repo ids, and delete them afterwards.
+They use the Neo4j and Postgres in `.env`, apply the current schemas, write temporary data under random repo ids, and delete it afterwards.
 
 After changing a language model adapter, run one tool round trip on the model in `.env`:
 

@@ -39,6 +39,15 @@ class PinnedRepo:
         return str(self.repo_id)
 
 
+def same_ingest(one: PinnedRepo, other: PinnedRepo) -> bool:
+    """Whether both pins stand for the same content. A name may change without a re-ingest."""
+    return (one.repo_id, one.commit_sha, one.last_ingested_at) == (
+        other.repo_id,
+        other.commit_sha,
+        other.last_ingested_at,
+    )
+
+
 async def open_scope(
     pool: Pool | None,
     driver: AsyncDriver | None,
