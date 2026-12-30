@@ -353,6 +353,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q4 – Retrieval engine
 
+**Status**: implemented
+
 **Description**: Plain engine functions behind every tool. No LLM in this ticket.
 
 **Tasks**:
@@ -365,6 +367,13 @@ These are settings. Every model request counts toward the request cap, including
 - `overview.py`: deterministic repo summary built from stored data
 - Every Cypher query names its labels so indexes apply, filters by `repo_id`, and has a timeout
 - Embed queries off the event loop
+- Decided during implementation: symbol and path matches count half as much as vector, keyword, and file text matches when results are fused, and results far below the best score are dropped
+- Added during implementation: search the text of supplementary files, such as `README.md` and `Gemfile`, because they have no chunks
+- Added during implementation: check a grep pattern before compiling it. Nested repeats can hang the compiler, where the match timeout does not apply. Repeat counts along one chain of nested groups may multiply to at most 1,000, and the `x` and `V1` flags are rejected
+- Added during implementation: a grep that runs out of time raises `RetrievalTimeout` and returns no partial matches
+- Added during implementation: among equally short paths, the one with the fewest `heuristic` links wins
+- Added during implementation: sort graph rows in the engine, because Neo4j may return them in any order and the order decides what the node limit drops
+- Left to the callers: call `open_scope` before a search and `verify_scope` before returning an answer
 
 **Touch points**: `app/engine/retrieval/`
 

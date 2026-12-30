@@ -235,6 +235,9 @@ class FakePostgresPool:
         if "FROM repo_sources" in normalized and "AND path = $2" in normalized:
             row = self.repo_sources.get((args[0], args[1]))
             return [deepcopy(row)] if row else []
+        if "FROM repo_sources" in normalized and "path = ANY($2::text[])" in normalized:
+            keys = [(args[0], path) for path in sorted(args[1])]
+            return [deepcopy(self.repo_sources[key]) for key in keys if key in self.repo_sources]
         if "FROM repo_sources" in normalized:
             rows = [
                 {key: value for key, value in row.items() if key != "content"}

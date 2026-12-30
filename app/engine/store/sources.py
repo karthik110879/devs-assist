@@ -67,6 +67,27 @@ async def get_repo_source(
     return None if row is None else dict(row)
 
 
+async def get_repo_sources(
+    pool: Pool | None,
+    repo_id: UUID,
+    paths: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Read many files in one query. Unknown paths are left out."""
+    pool = require_pool(pool)
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT repo_id, path, kind, language, line_count, content
+            FROM repo_sources
+            WHERE repo_id = $1 AND path = ANY($2::text[])
+            ORDER BY path
+            """,
+            repo_id,
+            list(paths),
+        )
+    return [dict(row) for row in rows]
+
+
 async def list_repo_sources(pool: Pool | None, repo_id: UUID) -> list[dict[str, Any]]:
     """List stored files without their content."""
     pool = require_pool(pool)

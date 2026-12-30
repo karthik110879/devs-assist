@@ -94,6 +94,7 @@ def test_text_search_matches_split_identifiers_in_one_repo(driver: FakeNeo4jDriv
     assert {hit["repo_id"] for hit in hits} == {SMALL}
     assert set(hits[0]) == {
         "id", "repo_id", "file_path", "kind", "start_line", "end_line", "part", "score",
+        "owner_kind", "owner_name", "owner_start_line", "owner_end_line",
     }
 
 

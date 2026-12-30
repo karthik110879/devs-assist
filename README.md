@@ -74,7 +74,21 @@ Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if al
 
 ### Search
 
-`app/engine/retrieval/` has the search functions that the query API will use. There is no search endpoint yet. Every function searches one repo.
+`app/engine/retrieval/` has the search functions that the query API will use. There is no search endpoint yet.
+
+A caller first pins its repos with `open_scope`, which checks that each one is `ready` and up to date. It calls `verify_scope` before returning an answer, because re-ingest replaces the graph in place.
+
+- `hybrid_search`: ranked symbols and files for a question, in one or more repos. It combines vector, keyword, name, path, and file text matches, and can filter by path and kind
+- `find_symbol`: symbols by name, exact matches first
+- `explore`: walk the relationships around a symbol, up to 4 hops
+- `find_path`: a shortest path between two symbols
+- `find_references`: incoming graph links plus whole-word text matches, each labelled with its origin
+- `grep`, `read_lines`, `list_files`: work on the stored source text, not on a clone
+- `repo_overview`: languages, folders, dependencies, entry points, and most linked symbols
+
+Every graph query has a time limit. Walks, references, grep, and listings say when a limit cut them short.
+
+These lower-level index lookups each search one repo:
 
 - `search_chunks_by_vector`: chunks closest to an embedding
 - `search_chunks_by_text`: keyword search over chunk path, owner name, and code
@@ -285,7 +299,7 @@ Run the live tests after changing the graph schema, an edge write, or a search q
 pytest -m live
 ```
 
-They use the Neo4j instance in `.env`, apply the current schema, write about 3,000 temporary nodes under random repo ids, and delete them afterwards.
+They use the Neo4j instance in `.env`, apply the current schema, write a few thousand temporary nodes under random repo ids, and delete them afterwards.
 
 The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 
