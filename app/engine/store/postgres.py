@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from asyncpg import Pool, Record
 
-from app.engine.store.errors import PostgresUnavailable
+from app.engine.store.errors import PostgresUnavailable, RepoBusy
 
 REPO_STAGES = (
     "queued",
@@ -21,6 +21,8 @@ REPO_STAGES = (
 )
 JOB_STATUSES = ("queued", "ready", "partial", "failed")
 SUCCESS_STAGES = ("ready",)
+TERMINAL_STATUSES = ("ready", "failed")
+BUSY_STATUSES = tuple(stage for stage in REPO_STAGES if stage not in TERMINAL_STATUSES)
 
 
 def require_pool(pool: Pool | None) -> Pool:
@@ -41,6 +43,10 @@ def _normalize_branch(branch: str | None) -> str:
     if branch is None:
         return ""
     return branch.strip()
+
+
+def repo_is_busy(status: str) -> bool:
+    return status in BUSY_STATUSES
 
 
 def _json_value(value: object) -> Any:
@@ -69,6 +75,23 @@ async def create_ingest_job(pool: Pool | None, repos: list[dict[str, Any]]) -> U
 
     async with pool.acquire() as connection:
         async with connection.transaction():
+            resolved: list[tuple[str, str, str, dict[str, Any] | None]] = []
+            for repo in repos:
+                git_url = str(repo["git_url"]).strip()
+                branch = _normalize_branch(repo.get("branch"))
+                name = str(repo.get("name") or "").strip() or repo_name_from_url(git_url)
+                existing = await connection.fetchrow(
+                    """
+                    SELECT repo_id, status FROM repositories
+                    WHERE git_url = $1 AND branch = $2
+                    FOR UPDATE
+                    """,
+                    git_url,
+                    branch,
+                )
+                if existing is not None and repo_is_busy(str(existing["status"])):
+                    raise RepoBusy("Repository ingest is already running")
+                resolved.append((git_url, branch, name, existing))
             await connection.execute(
                 """
                 INSERT INTO ingest_jobs (job_id, status, requested_payload)
@@ -78,18 +101,7 @@ async def create_ingest_job(pool: Pool | None, repos: list[dict[str, Any]]) -> U
                 "queued",
                 json.dumps(payload),
             )
-            for repo in repos:
-                git_url = str(repo["git_url"]).strip()
-                branch = _normalize_branch(repo.get("branch"))
-                name = str(repo.get("name") or "").strip() or repo_name_from_url(git_url)
-                existing = await connection.fetchrow(
-                    """
-                    SELECT repo_id FROM repositories
-                    WHERE git_url = $1 AND branch = $2
-                    """,
-                    git_url,
-                    branch,
-                )
+            for git_url, branch, name, existing in resolved:
                 if existing is None:
                     repo_id = uuid4()
                     await connection.execute(

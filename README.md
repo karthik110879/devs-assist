@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, write the graph, and embed chunks in the background. A successful repo is `ready` only after vectors are stored. The pipeline then sets the job to `ready`, `partial`, or `failed`. Neo4j must be configured for graph write and embedding.
+Ingest is implemented. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, write the graph, and embed chunks in the background. A successful repo is `ready` only after vectors are stored. The pipeline then sets the job to `ready`, `partial`, or `failed`. Neo4j must be configured for graph write and embedding. Re-ingest of the same `(git_url, branch)` reuses `repo_id` and replaces the graph. Overlapping ingest and delete of a running repo return `409`. `DELETE` removes Neo4j nodes, Postgres rows, and leftover workspaces.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo
 - `GET /api/v1/ingest/{job_id}` — job status, per-repo stage, counts, error
 - `GET /api/v1/repos` — catalog
 - `GET /api/v1/repos/{repo_id}` — one repo
-- `DELETE /api/v1/repos/{repo_id}` — Postgres catalog rows for that `repo_id`. Neo4j node delete lands with the later re-ingest and safety ticket.
+- `DELETE /api/v1/repos/{repo_id}` — Neo4j nodes, Postgres catalog and file rows, and leftover workspace files for that `repo_id`. Returns `409` while the repo is `queued` or running. If Neo4j is configured and graph delete fails, returns `503` and keeps the Postgres row.
 
 These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, splits the code into chunks, writes the graph, and embeds each chunk. A successful repo is `ready`. After the pipeline, job status is `ready` if every repo succeeded, `partial` if some failed, and `failed` if all failed. If Neo4j is not configured, `POST /ingest` still returns `202`, and that repo fails at graph write or embedding with `Neo4j is not configured`.
 
@@ -41,7 +41,7 @@ Rules:
 
 - HTTPS only; reject `file://`, localhost, private IPs, and credentials in the URL
 - `branch` optional (default branch); `name` optional (from the repo path)
-- Same `(git_url, branch)` re-ingest replaces that repo’s graph
+- Same `(git_url, branch)` re-ingest reuses `repo_id`, replaces that repo’s graph, and updates SHA and timestamps. A second ingest is rejected with `409` while that repo is `queued` or running
 - One repo failing does not cancel the other
 - Languages: Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles; other extensions are skipped and counted
 - No cross-repo edges
@@ -49,7 +49,7 @@ Rules:
 
 ### Pipeline
 
-`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, resolve, chunk, graph write, and embed then run per repo. Later tickets add remaining catalog work:
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, resolve, chunk, graph write, and embed then run per repo. Re-POST of a `ready` or `failed` repo reuses that `repo_id` and replaces its graph.
 
 1. Clone into `data/workspaces/{job_id}/{repo_id}/`
 2. Drop noise and record kept files
@@ -257,7 +257,9 @@ pytest
 ruff check
 ```
 
-Health tests use a fake connector. They do not need a real database.
+Health tests use a fake connector. They do not need a real database. Default `pytest` uses fake Postgres, Neo4j, and embedder fixtures. Live ingest is optional and needs configured Neo4j and Postgres; it is not part of the default test run.
+
+The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 
 ## Add a connector
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from git_fixtures import add_branch_commit, init_git_repo
 
-from app.engine.git.clone import CloneError, clone_repo, workspace_path
+from app.engine.git.clone import CloneError, clone_repo, remove_repo_workspaces, workspace_path
 
 
 def test_workspace_path_uses_job_and_repo_ids(tmp_path: Path) -> None:
@@ -59,3 +59,22 @@ def test_clone_repo_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         clone_repo("https://github.com/org/backend.git", dest, None, 0.01, 10_000_000)
 
     assert not dest.exists()
+
+
+def test_remove_repo_workspaces_clears_every_job_dir(tmp_path: Path) -> None:
+    keep = tmp_path / "job-a" / "repo-keep"
+    gone_a = tmp_path / "job-a" / "repo-gone"
+    gone_b = tmp_path / "job-b" / "repo-gone"
+    keep.mkdir(parents=True)
+    gone_a.mkdir(parents=True)
+    gone_b.mkdir(parents=True)
+    (gone_a / "README.md").write_text("old\n", encoding="utf-8")
+    (gone_b / "README.md").write_text("old\n", encoding="utf-8")
+
+    remove_repo_workspaces(tmp_path, "repo-gone")
+
+    assert keep.is_dir()
+    assert not gone_a.exists()
+    assert not gone_b.exists()
+    assert (tmp_path / "job-a").is_dir()
+    assert not (tmp_path / "job-b").exists()

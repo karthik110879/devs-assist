@@ -22,6 +22,21 @@ def remove_workspace(path: Path) -> None:
         shutil.rmtree(path, onexc=_clear_readonly)
 
 
+def remove_repo_workspaces(root: str | Path, repo_id: UUID | str) -> None:
+    base = Path(root)
+    if not base.is_dir():
+        return
+    repo_name = str(repo_id)
+    for job_dir in base.iterdir():
+        if not job_dir.is_dir():
+            continue
+        target = job_dir / repo_name
+        if target.exists():
+            remove_workspace(target)
+        if job_dir.exists() and not any(job_dir.iterdir()):
+            job_dir.rmdir()
+
+
 def _clear_readonly(func: object, path: str, _exc: BaseException) -> None:
     os.chmod(path, stat.S_IWRITE)
     if callable(func):

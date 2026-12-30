@@ -9,6 +9,7 @@ from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
 
 from app.engine.git.clone import CloneError
+from app.engine.graph.nodes import count_repo_nodes
 from app.engine.pipeline import run_ingest_pipeline
 from app.engine.store.postgres import create_ingest_job, get_job, get_repo
 
@@ -147,3 +148,42 @@ def test_pipeline_crash_marks_job_failed(tmp_path: Path, monkeypatch: pytest.Mon
     assert job["repos"][0]["job_repo_error"] == "Ingest failed"
     assert repo is not None
     assert repo["status"] == "failed"
+
+
+def test_pipeline_reingest_replaces_graph_and_updates_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = FakePostgresPool()
+    job_id, ids = _create_job(pool, "backend")
+    driver = FakeNeo4jDriver()
+    sha = {"value": "abc123"}
+
+    def _clone(_git_url: str, dest: Path, *_args: object, **_kwargs: object) -> str:
+        shutil.copytree(FIXTURE, dest, dirs_exist_ok=True)
+        return sha["value"]
+
+    monkeypatch.setattr("app.engine.git.stage.clone_repo", _clone)
+    _run(pool, job_id, tmp_path, driver)
+
+    repo_id = ids["backend"]
+    first = asyncio.run(get_repo(pool, repo_id))
+    first_count = asyncio.run(count_repo_nodes(driver, "neo4j", str(repo_id)))
+    assert first is not None
+    assert first["status"] == "ready"
+    assert first["commit_sha"] == "abc123"
+    assert first["last_ingested_at"] is not None
+    assert first_count >= 1
+
+    sha["value"] = "def456"
+    second_job, second_ids = _create_job(pool, "backend")
+    assert second_ids["backend"] == repo_id
+    _run(pool, second_job, tmp_path, driver)
+
+    second = asyncio.run(get_repo(pool, repo_id))
+    second_count = asyncio.run(count_repo_nodes(driver, "neo4j", str(repo_id)))
+    assert second is not None
+    assert second["status"] == "ready"
+    assert second["commit_sha"] == "def456"
+    assert second["last_ingested_at"] is not None
+    assert second_count == first_count
+    assert {node["repo_id"] for node in driver.nodes} == {str(repo_id)}

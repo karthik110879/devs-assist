@@ -30,10 +30,12 @@ Already in place:
 - Ticket I9 Neo4j graph writer in `app/engine/graph/`
 - Ticket I10 pipeline orchestrator and job status rollup in `app/engine/pipeline.py`
 - Ticket I11 chunk embeddings and repo `ready` in `app/engine/embed/`
+- Ticket I12 re-ingest reuse, overlapping ingest reject, and full repo delete
+- Ticket I13 ingest tests and combined fixture proof
 
 Not in place:
 
-- Re-ingest, delete, and safety
+- Later query, LLM, UI, and auth slices
 
 Stack for this slice:
 
@@ -387,6 +389,8 @@ Rules:
 
 ## Ticket I12 – Re-ingest, delete, and safety
 
+**Status**: Implemented.
+
 **Description**: Make the catalog operable and keep clone/ingest from being abused.
 
 **Tasks**:
@@ -404,6 +408,8 @@ Rules:
 ---
 
 ## Ticket I13 – Ingest tests and fixture proof
+
+**Status**: Implemented.
 
 **Description**: Prove the pipeline with fixtures, not only HTTP validation.
 
@@ -430,11 +436,11 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 3. I2 Neo4j schema (implemented)
 4. I3 API (implemented)
 5. I4 clone (implemented)
-6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 graph write → I10 orchestrator → I11 embeddings (implemented); next is I12
+6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 graph write → I10 orchestrator → I11 embeddings → I12 re-ingest, delete, safety → I13 tests and fixture proof (implemented)
 7. I10 orchestrator (implemented)
-8. I12 re-ingest, delete, safety
+8. I12 re-ingest, delete, safety (implemented)
 9. I11 embeddings (implemented)
-10. I13 tests throughout, with a final fixture proof
+10. I13 tests throughout, with a final fixture proof (implemented)
 
 Each plan should name files under `app/modules/ingest/`, `app/engine/`, connectors, settings, and tests.
 

@@ -1,15 +1,22 @@
+import asyncio
 from typing import Any
 from uuid import UUID
 
 from asyncpg import Pool
+from neo4j import AsyncDriver
 
+from app.engine.git.clone import remove_repo_workspaces
 from app.engine.git.urls import validate_git_url
+from app.engine.graph.errors import GraphDeleteError
+from app.engine.graph.nodes import delete_repo_graph
+from app.engine.store.errors import RepoBusy
 from app.engine.store.postgres import (
     create_ingest_job,
     delete_repo,
     get_job,
     get_repo,
     list_repos,
+    repo_is_busy,
 )
 from app.modules.ingest.schemas import (
     IngestAccepted,
@@ -56,5 +63,25 @@ async def read_repo(pool: Pool | None, repo_id: UUID) -> RepoResponse | None:
     return RepoResponse.model_validate(row)
 
 
-async def remove_repo(pool: Pool | None, repo_id: UUID) -> bool:
-    return await delete_repo(pool, repo_id)
+async def remove_repo_everywhere(
+    pool: Pool | None,
+    repo_id: UUID,
+    *,
+    driver: AsyncDriver | None,
+    database: str,
+    workspace_dir: str,
+) -> bool:
+    repo = await get_repo(pool, repo_id)
+    if repo is None:
+        return False
+    if repo_is_busy(str(repo["status"])):
+        raise RepoBusy("Repository cannot be deleted while ingest is running")
+    if driver is not None:
+        try:
+            await delete_repo_graph(driver, database, str(repo_id))
+        except Exception as exc:
+            raise GraphDeleteError("Neo4j graph delete failed") from exc
+    deleted = await delete_repo(pool, repo_id)
+    if deleted:
+        await asyncio.to_thread(remove_repo_workspaces, workspace_dir, repo_id)
+    return deleted

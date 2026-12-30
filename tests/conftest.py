@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
 from fakes import FakeConnector
 from fastapi.testclient import TestClient
@@ -81,9 +82,12 @@ def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     )
     app = create_app()
     pool = FakePostgresPool()
+    driver = FakeNeo4jDriver()
     app.dependency_overrides[get_postgres] = lambda: SimpleNamespace(pool=pool)
     app.dependency_overrides[get_neo4j] = lambda: SimpleNamespace(
-        driver=None, database="neo4j"
+        driver=driver, database="neo4j"
     )
     with TestClient(app) as client:
+        client.pool = pool
+        client.driver = driver
         yield client

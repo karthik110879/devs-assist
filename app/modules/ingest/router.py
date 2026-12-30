@@ -8,8 +8,9 @@ from app.connectors.neo4j import Neo4jConnector
 from app.connectors.postgres import PostgresConnector
 from app.core.config import Settings, get_settings
 from app.engine.git.urls import UnsafeGitUrl
+from app.engine.graph.errors import GraphDeleteError
 from app.engine.pipeline import run_ingest_pipeline
-from app.engine.store.errors import PostgresUnavailable
+from app.engine.store.errors import PostgresUnavailable, RepoBusy
 from app.modules.ingest.schemas import (
     IngestAccepted,
     IngestRequest,
@@ -17,7 +18,13 @@ from app.modules.ingest.schemas import (
     RepoListResponse,
     RepoResponse,
 )
-from app.modules.ingest.service import read_job, read_repo, read_repos, remove_repo, start_ingest
+from app.modules.ingest.service import (
+    read_job,
+    read_repo,
+    read_repos,
+    remove_repo_everywhere,
+    start_ingest,
+)
 
 router = APIRouter(tags=["ingest"])
 
@@ -38,6 +45,8 @@ async def create_ingest(
         accepted = await start_ingest(postgres.pool, body)
     except UnsafeGitUrl as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RepoBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PostgresUnavailable as exc:
         raise _postgres_unavailable() from exc
 
@@ -101,9 +110,21 @@ async def catalog_repo(
 async def delete_catalog_repo(
     repo_id: UUID,
     postgres: Annotated[PostgresConnector, Depends(get_postgres)],
+    neo4j: Annotated[Neo4jConnector, Depends(get_neo4j)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     try:
-        deleted = await remove_repo(postgres.pool, repo_id)
+        deleted = await remove_repo_everywhere(
+            postgres.pool,
+            repo_id,
+            driver=neo4j.driver,
+            database=neo4j.database,
+            workspace_dir=settings.ingest_workspace_dir,
+        )
+    except RepoBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GraphDeleteError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except PostgresUnavailable as exc:
         raise _postgres_unavailable() from exc
     if not deleted:

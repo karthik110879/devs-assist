@@ -151,7 +151,7 @@ class FakePostgresPool:
         if "FROM repositories" in normalized and "WHERE git_url = $1 AND branch = $2" in normalized:
             git_url, branch = args
             return [
-                {"repo_id": row["repo_id"]}
+                {"repo_id": row["repo_id"], "status": row["status"]}
                 for row in self.repositories.values()
                 if row["git_url"] == git_url and row["branch"] == branch
             ]

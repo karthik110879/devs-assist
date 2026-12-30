@@ -4,7 +4,7 @@ from uuid import UUID
 import pytest
 from fake_postgres import FakePostgresPool
 
-from app.engine.store.errors import PostgresUnavailable
+from app.engine.store.errors import PostgresUnavailable, RepoBusy
 from app.engine.store.postgres import (
     create_ingest_job,
     finalize_ingest_job,
@@ -128,3 +128,34 @@ def test_create_ingest_job_requires_pool() -> None:
                 [{"git_url": "https://github.com/org/backend.git"}],
             )
         )
+
+
+def test_create_ingest_job_rejects_busy_repo_and_reuses_ready_repo() -> None:
+    pool = FakePostgresPool()
+    repos = [{"git_url": "https://github.com/org/backend.git", "name": "backend"}]
+    first_job = asyncio.run(create_ingest_job(pool, repos))
+    first = asyncio.run(get_job(pool, first_job))
+    assert first is not None
+    repo_id = first["repos"][0]["repo_id"]
+
+    with pytest.raises(RepoBusy, match="already running"):
+        asyncio.run(create_ingest_job(pool, repos))
+    assert len(asyncio.run(list_repos(pool))) == 1
+    assert len(pool.ingest_jobs) == 1
+
+    asyncio.run(update_repo_status(pool, repo_id, "ready", commit_sha="abc123"))
+    second_job = asyncio.run(create_ingest_job(pool, repos))
+    second = asyncio.run(get_job(pool, second_job))
+    catalog = asyncio.run(get_repo(pool, repo_id))
+
+    assert second is not None
+    assert second["repos"][0]["repo_id"] == repo_id
+    assert catalog is not None
+    assert catalog["status"] == "queued"
+    assert catalog["commit_sha"] == "abc123"
+
+    asyncio.run(update_repo_status(pool, repo_id, "failed", error="Clone failed"))
+    third_job = asyncio.run(create_ingest_job(pool, repos))
+    third = asyncio.run(get_job(pool, third_job))
+    assert third is not None
+    assert third["repos"][0]["repo_id"] == repo_id
