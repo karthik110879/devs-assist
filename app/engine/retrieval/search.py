@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,7 +28,10 @@ from app.engine.source.collect import classify_supplementary
 logger = logging.getLogger(__name__)
 
 # Ranking settings, kept together so the evaluation set can tune them.
-SIGNAL_WEIGHTS = {"vector": 1.0, "keyword": 1.0, "text": 1.0, "symbol": 0.5, "path": 0.5}
+# Keyword, symbol, and path often repeat one word match, so vector weighs as much as all three.
+# Docs and config have no vectors, so their `text` list weighs the same as vector.
+SIGNAL_WEIGHTS = {"vector": 2.0, "keyword": 1.0, "text": 2.0, "symbol": 0.5, "path": 0.5}
+SIGNALS = ("exact", *SIGNAL_WEIGHTS)
 RANK_CONSTANT = 10
 SIGNAL_LIMIT = 50
 # Name matches scoring below this share of the best one are mostly common words.
@@ -112,16 +115,26 @@ async def hybrid_search(
     path: str | None = None,
     kinds: Sequence[str] | None = None,
     limit: int = 10,
+    signals: Collection[str] = SIGNALS,
 ) -> SearchResult:
-    """Search symbols and files. `path` is a directory or glob, and `kinds` are symbol labels."""
+    """Search symbols and files. `path` is a directory or glob, and `kinds` are symbol labels.
+
+    `signals` picks the ranked lists to use. Lists left out are not queried.
+    """
     if kinds is not None and (not kinds or not set(kinds) <= set(SYMBOL_LABELS)):
         raise ValueError(f"Symbol kinds must be one or more of {', '.join(SYMBOL_LABELS)}")
+    if not signals or not set(signals) <= set(SIGNALS):
+        raise ValueError(f"Signals must be one or more of {', '.join(SIGNALS)}")
     if not lucene_terms(query):
         return SearchResult((), vectors_used=False)
-    embedding = await _embed_query(query, model_name, dimensions, embedder)
+    embedding = None
+    if "vector" in signals:
+        embedding = await _embed_query(query, model_name, dimensions, embedder)
     per_repo = await asyncio.gather(
         *(
-            _search_repo(reader, driver, database, repo, query, embedding, path, kinds, limit)
+            _search_repo(
+                reader, driver, database, repo, query, embedding, path, kinds, limit, signals
+            )
             for repo in repos
         )
     )
@@ -189,6 +202,7 @@ async def _search_repo(
     path: str | None,
     kinds: Sequence[str] | None,
     limit: int,
+    signals: Collection[str],
 ) -> list[SearchHit]:
     catalog = await reader.catalog(repo)
     paths = select_paths(catalog, path)
@@ -210,8 +224,13 @@ async def _search_repo(
             driver, database, graph_id, embedding, **chunk_filter
         )
 
+    async def _keyword() -> list[dict[str, Any]]:
+        if "keyword" not in signals:
+            return []
+        return await search_chunks_by_text(driver, database, graph_id, query, **chunk_filter)
+
     async def _symbols() -> list[dict[str, Any]]:
-        if not code_kinds:
+        if "symbol" not in signals or not code_kinds:
             return []
         return await search_symbols(
             driver,
@@ -225,13 +244,17 @@ async def _search_repo(
 
     vector, keyword, symbols, text, exact = await asyncio.gather(
         _vector(),
-        search_chunks_by_text(driver, database, graph_id, query, **chunk_filter),
+        _keyword(),
         _symbols(),
-        _search_supplementary(reader, repo, paths if want_files else [], terms),
-        _exact_symbols(driver, database, repo, query, code_kinds, set(paths)),
+        _search_supplementary(
+            reader, repo, paths if want_files and "text" in signals else [], terms
+        ),
+        _exact_symbols(
+            driver, database, repo, query, code_kinds if "exact" in signals else [], set(paths)
+        ),
     )
     best = symbols[0]["score"] if symbols else 0.0
-    path_words = {item: _words(item) for item in paths} if want_files else {}
+    path_words = {item: _words(item) for item in paths if want_files and "path" in signals}
     ranked = {
         "vector": _chunk_candidates(vector, catalog),
         "keyword": _chunk_candidates(keyword, catalog),
@@ -241,7 +264,7 @@ async def _search_repo(
         ],
         "path": [_file_candidate(catalog[item]) for item in _rank_by_words(terms, path_words)],
     }
-    if want_files:
+    if want_files and "exact" in signals:
         exact = [*(_file_candidate(catalog[item]) for item in _named_files(query, paths)), *exact]
     return await _to_hits(reader, repo, query, terms, ranked, exact, limit)
 

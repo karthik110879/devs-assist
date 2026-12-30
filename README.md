@@ -301,6 +301,19 @@ pytest -m live
 
 They use the Neo4j instance in `.env`, apply the current schema, write a few thousand temporary nodes under random repo ids, and delete them afterwards.
 
+### Retrieval evaluation
+
+`evals/repos/` holds 30 questions about three public repos pinned to a tag and commit. Each has the files or symbols an answer needs, and facts with the lines that prove them. Run it after changing ranking, chunking, or the index:
+
+```bash
+python -m evals.run --retrieval
+python -m evals.run --retrieval --output path/to/report.md
+```
+
+It needs the configured Neo4j and Postgres, and the three repos ingested. If one is missing, it prints the ingest request to send. It only reads from the databases, and it stops if a commit or an expected answer does not match. `evals/reports/retrieval_baseline.md` is the baseline to compare with. Its last section is written by hand, so save new runs to another file.
+
+Do not change a question to improve a score. If an answer is wrong, fix it and note the reason in the report.
+
 The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 
 ## Add a connector

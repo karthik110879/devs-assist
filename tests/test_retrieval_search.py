@@ -7,6 +7,7 @@ from app.engine.embed.errors import EmbeddingModelError
 from app.engine.retrieval.errors import RetrievalTimeout
 from app.engine.retrieval.scope import PinnedRepo
 from app.engine.retrieval.search import (
+    SIGNALS,
     SearchResult,
     find_symbol,
     hybrid_search,
@@ -152,6 +153,34 @@ def test_search_works_without_the_embedding_model(world: World) -> None:
     assert not result.vectors_used
     assert result.hits
     assert all("vector" not in hit.signals for hit in result.hits)
+
+
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_each_signal_can_run_alone(world: World, signal: str) -> None:
+    repo = _rails(world, {"README.md": "# Jobs\n\nHow set_job works.\n"})
+
+    result = _search(world, [repo], "set_job in jobs_controller.rb", signals=[signal])
+    assert result.hits
+    assert {name for hit in result.hits for name in hit.signals} == {signal}
+    assert result.vectors_used is (signal == "vector")
+
+
+def test_question_is_not_embedded_without_the_vector_signal(world: World) -> None:
+    class _Unused:
+        dimensions = 384
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            raise AssertionError("The question was embedded")
+
+    repo = _rails(world)
+    others = [signal for signal in SIGNALS if signal != "vector"]
+    assert _search(world, [repo], "publish the job", signals=others, embedder=_Unused()).hits
+
+
+@pytest.mark.parametrize("signals", [[], ["vectors"]])
+def test_unknown_signals_are_rejected(world: World, signals: list[str]) -> None:
+    with pytest.raises(ValueError, match="Signals"):
+        _search(world, [_rails(world)], "job", signals=signals)
 
 
 @pytest.mark.parametrize("query", ["", "   ", "?! *:*"])

@@ -383,6 +383,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q5 – Evaluation set and retrieval baseline
 
+**Status**: implemented
+
 **Description**: Measure retrieval before adding an LLM.
 
 **Tasks**:
