@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 
@@ -68,7 +68,7 @@ from app.engine.retrieval.graph import (
 from app.engine.retrieval.overview import repo_overview
 from app.engine.retrieval.references import find_references
 from app.engine.retrieval.scope import PinnedRepo
-from app.engine.retrieval.search import SymbolMatch, find_symbol, hybrid_search
+from app.engine.retrieval.search import SIGNALS, SymbolMatch, find_symbol, hybrid_search
 from app.engine.retrieval.source import (
     MAX_PATTERN_CHARS,
     MAX_READ_LINES,
@@ -270,6 +270,7 @@ class Toolbox:
         model_name: str,
         dimensions: int,
         embedder: Embedder | None = None,
+        signals: Collection[str] = SIGNALS,
     ) -> None:
         self.evidence = EvidenceRegistry()
         self.reader = reader
@@ -284,6 +285,7 @@ class Toolbox:
         self._model_name = model_name
         self._dimensions = dimensions
         self._embedder = embedder
+        self._signals = signals
         self._specs = {spec.definition.name: spec for spec in self._build_specs()}
         self._saved: dict[tuple[str, str], ToolOutcome] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -522,6 +524,7 @@ class Toolbox:
             path=arguments.path,
             kinds=arguments.kinds or None,
             limit=SEARCH_HITS,
+            signals=self._signals,
         )
         page.add(f"{len(found.hits)} results from {total} files")
         render_hits(page, found.hits)

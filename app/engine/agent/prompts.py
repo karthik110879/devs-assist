@@ -93,7 +93,8 @@ Find out, in as few turns as you can:
 - The code that changes. Read it, because code for a file you have not read is sent back.
 - A similar feature that the repo already has. Copy its structure, names, and error handling.
 - What uses the code that changes: run find_references for each function, method, or class. The \
-graph misses dynamic calls, so also search for the name.
+graph misses dynamic calls, so also search for the name. If nothing turns up, write "no callers \
+recorded", never "no callers".
 - What comes with it: routes, schemas, migrations, config, generated clients, and tests.
 If the change already exists, say so in current_behavior with evidence, and submit no steps.
 

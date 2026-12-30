@@ -666,7 +666,29 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q12 – End-to-end evaluation and tuning
 
+**Status**: the evaluation is implemented and tested with scripted replies. The sample on a real model, its grades, and the tuning are still open
+
 **Description**: Prove answer quality on real repos and tune against it.
+
+**Layout**:
+
+- `evals/answers.py`: asks the questions in three modes, and saves and resumes a run
+- `evals/metrics.py`: the checks in code, and the grades file
+- `evals/judge.py`: the LLM judge
+- `evals/answer_report.py`: the targets and the report
+- `evals/pinned.py`: finds the ingested repo and checks the questions against it
+
+**Decisions**:
+
+- Agreed exception: on the free tier only a small sample is run and graded by hand. The full comparison takes up to about 465 requests, so it waits for a larger quota. Until then the targets are reported as not measured, with the values so far
+- A target that allows no failure is missed at the first one. Every other target needs the full set
+- One-shot RAG gets the top 10 hits, about 100,000 characters at most, and the same check of citations as the agent. Its search is the one the agent uses, so only the loop differs
+- A run belongs to one model, one set of limits, and one version of the prompts and tools. Mixing them is refused
+- A provider or quota failure is not a result. It is kept in the trace, and the question is asked again
+- A follow-up is asked after its earlier question, with the memory of that turn. Only the follow-up is scored
+- Clarifying questions are off, because nobody is there to answer them
+- The judge does not see the mode. It must grade every fact exactly once, otherwise the answer stays ungraded. It has only been tested with scripted replies
+- A plan says "no callers recorded" when nothing uses the code, because the graph misses dynamic calls
 
 **Tasks**:
 

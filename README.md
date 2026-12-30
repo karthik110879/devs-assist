@@ -462,6 +462,29 @@ It needs the configured Neo4j and Postgres, and the three repos ingested. If one
 
 Do not change a question to improve a score. If an answer is wrong, fix it and note the reason in the report.
 
+### Answer evaluation
+
+This asks the configured model the same 30 questions and checks what it answers. It spends quota:
+
+```bash
+python -m evals.run --answers --name first --questions fastapi-locate-1 --modes agent one-shot
+python -m evals.run --answers --name first --limit 5
+python -m evals.run --answers --name first --judge --output path/to/report.md
+```
+
+| Mode | What it does |
+| --- | --- |
+| `agent` | The investigation loop, as the API runs it |
+| `one-shot` | The baseline: the top 10 search hits and one request |
+| `no-vectors` | The loop without vector search |
+
+- Each result is saved at once to `data/evals/<name>/`. Run the same command again to go on. Finished questions are not asked again, and failed ones are.
+- Before each question it checks that enough requests are left today. It stops at the first provider failure.
+- `--limit` is the most questions to ask this time, counting each mode. A run with another model, other limits, or changed prompts needs a new `--name`.
+- Code checks the citations, the expected files, and paths that do not exist. Whether an answer covers the facts is a grade in `data/evals/<name>/grades.toml`, written by hand or with `--judge`, which takes one request per answer and never replaces a grade. A grade no longer counts once the answer changes.
+- The full set in all three modes can take several hundred requests, so the free tier only allows a sample. The report then shows the values so far, but marks the targets as not measured.
+- Reports hold ids and numbers only. The saved results hold answers, which can quote code, so they stay in `data/`.
+
 The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 
 ## Add a connector

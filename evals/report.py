@@ -38,7 +38,7 @@ def render_report(
         "",
         "## Totals",
         "",
-        *_table(
+        *table(
             ["Search", f"recall@{TOP}", "MRR", f"file recall@{TOP}"],
             [
                 [mode, *_numbers(average(result.scores[mode] for result in results))]
@@ -64,7 +64,7 @@ def render_report(
         "",
         "## Setup",
         "",
-        *_table(
+        *table(
             ["Repo", "Tag", "Commit"],
             [[item.repo.git_url, item.repo.branch, f"`{item.repo.commit}`"] for item in datasets],
         ),
@@ -98,7 +98,7 @@ def _recall_by(
         ]
         for name, found in groups.items()
     ]
-    return _table([title, "Questions", *modes], rows)
+    return table([title, "Questions", *modes], rows)
 
 
 def _misses(results: Sequence[QuestionResult]) -> list[str]:
@@ -114,5 +114,5 @@ def _numbers(values: Sequence[float]) -> list[str]:
     return [f"{value:.3f}" for value in values]
 
 
-def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+def table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
     return [f"| {' | '.join(row)} |" for row in (header, ["---"] * len(header), *rows)]

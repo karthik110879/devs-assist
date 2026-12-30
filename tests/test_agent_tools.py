@@ -10,7 +10,7 @@ from llm_samples import PROVIDERS, FakeNetwork, ProviderSample
 from retrieval_world import World, fixture_files
 
 from app.connectors.llm.base import ToolCall, UserMessage
-from app.engine.agent import Toolbox, ToolOutcome, tools
+from app.engine.agent import Toolbox, ToolOutcome, prompts, tools
 from app.engine.agent.arguments import SCHEMA_KEYWORDS
 from app.engine.agent.evidence import EvidenceRegistry
 from app.engine.embed.errors import EmbeddingModelError
@@ -506,6 +506,10 @@ def test_tools_do_not_log_source_or_questions(caplog: pytest.LogCaptureFixture) 
         _text(toolbox, "search_code", query="publish job")
         _text(toolbox, "read_code", symbols=["Job"])
     assert "publish" not in caplog.text and "belongs_to" not in caplog.text
+
+
+def test_the_guide_does_not_claim_there_are_no_callers() -> None:
+    assert "no callers recorded" in " ".join(prompts.PLANNING_GUIDE.split())
 
 
 def test_search_says_when_meaning_was_not_used() -> None:
