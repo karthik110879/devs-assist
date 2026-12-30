@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fake_embed import FakeEmbedder
 from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
 
@@ -39,6 +40,9 @@ def _run(pool: FakePostgresPool, job_id: UUID, tmp_path: Path, driver: FakeNeo4j
             max_chunk_chars=800,
             driver=driver,
             database="neo4j",
+            embedding_model="fake",
+            embedding_dimensions=384,
+            embedder=FakeEmbedder(),
         )
     )
 
@@ -69,10 +73,11 @@ def test_pipeline_marks_job_ready_when_both_repos_succeed(
     for repo in job["repos"]:
         catalog = asyncio.run(get_repo(pool, repo["repo_id"]))
         assert catalog is not None
-        assert catalog["status"] == "writing_graph"
-        assert repo["stage"] == "writing_graph"
+        assert catalog["status"] == "ready"
+        assert repo["stage"] == "ready"
         assert repo["counts"]["kept"] == 2
         assert repo["counts"]["nodes_written"] >= 1
+        assert repo["counts"]["embeddings_written"] >= 1
     assert {node["repo_id"] for node in driver.nodes} == {str(ids["backend"]), str(ids["frontend"])}
 
 
@@ -95,7 +100,7 @@ def test_pipeline_marks_job_partial_when_one_repo_fails(
     job = _job(pool, job_id)
     rows = {repo["name"]: repo for repo in job["repos"]}
     assert job["status"] == "partial"
-    assert rows["backend"]["stage"] == "writing_graph"
+    assert rows["backend"]["stage"] == "ready"
     assert rows["backend"]["counts"]["nodes_written"] >= 1
     assert rows["frontend"]["stage"] == "failed"
     assert rows["frontend"]["job_repo_error"]

@@ -20,7 +20,7 @@ REPO_STAGES = (
     "failed",
 )
 JOB_STATUSES = ("queued", "ready", "partial", "failed")
-SUCCESS_STAGES = ("writing_graph", "ready")
+SUCCESS_STAGES = ("ready",)
 
 
 def require_pool(pool: Pool | None) -> Pool:

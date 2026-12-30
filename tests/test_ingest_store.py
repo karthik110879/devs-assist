@@ -73,8 +73,8 @@ def _two_repo_job() -> tuple[FakePostgresPool, UUID, dict[str, UUID]]:
 
 def test_finalize_ingest_job_ready_partial_and_failed() -> None:
     pool, job_id, ids = _two_repo_job()
-    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "writing_graph"))
-    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "writing_graph"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "ready"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "ready"))
     asyncio.run(finalize_ingest_job(pool, job_id))
     ready = asyncio.run(get_job(pool, job_id))
     assert ready is not None
@@ -82,7 +82,7 @@ def test_finalize_ingest_job_ready_partial_and_failed() -> None:
     assert ready["error"] is None
 
     pool, job_id, ids = _two_repo_job()
-    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "writing_graph"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "ready"))
     asyncio.run(
         update_job_repo_stage(pool, job_id, ids["frontend"], "failed", error="Clone failed")
     )
@@ -105,11 +105,19 @@ def test_finalize_ingest_job_ready_partial_and_failed() -> None:
 
     pool, job_id, ids = _two_repo_job()
     asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "cloning"))
-    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "writing_graph"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "ready"))
     asyncio.run(finalize_ingest_job(pool, job_id))
     unfinished = asyncio.run(get_job(pool, job_id))
     assert unfinished is not None
     assert unfinished["status"] == "failed"
+
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "writing_graph"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "writing_graph"))
+    asyncio.run(finalize_ingest_job(pool, job_id))
+    graph_only = asyncio.run(get_job(pool, job_id))
+    assert graph_only is not None
+    assert graph_only["status"] == "failed"
 
 
 def test_create_ingest_job_requires_pool() -> None:

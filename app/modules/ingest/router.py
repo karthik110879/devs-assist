@@ -53,6 +53,8 @@ async def create_ingest(
         max_chunk_chars=settings.ingest_chunk_max_chars,
         driver=neo4j.driver,
         database=neo4j.database,
+        embedding_model=settings.embedding_model,
+        embedding_dimensions=settings.embedding_dimensions,
     )
     return accepted
 

@@ -78,6 +78,9 @@ class FakeNeo4jSession:
             count = sum(1 for node in self._driver.nodes if node["repo_id"] == repo_id)
             return FakeNeo4jResult([{"count": count}])
 
+        if "queryNodes" in normalized:
+            return FakeNeo4jResult(self._vector_hits(params))
+
         if "RETURN n.id AS id" in normalized:
             repo_id = str(params["repo_id"])
             records = [
@@ -131,6 +134,36 @@ class FakeNeo4jSession:
                 self._driver.relationships.append(stored)
             else:
                 existing.update(stored)
+
+    def _vector_hits(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        query = [float(value) for value in params.get("embedding") or []]
+        repo_id = str(params["repo_id"])
+        limit = int(params.get("k") or 10)
+        scored: list[dict[str, Any]] = []
+        for node in self._driver.nodes:
+            if "CodeChunk" not in node.get("labels", []):
+                continue
+            vector = node.get("embedding")
+            if not isinstance(vector, list) or len(vector) != len(query):
+                continue
+            scored.append(
+                {
+                    "id": node["id"],
+                    "repo_id": node["repo_id"],
+                    "score": _cosine(query, [float(value) for value in vector]),
+                }
+            )
+        scored.sort(key=lambda row: row["score"], reverse=True)
+        return [row for row in scored if row["repo_id"] == repo_id][:limit]
+
+
+def _cosine(left: list[float], right: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    left_norm = sum(a * a for a in left) ** 0.5
+    right_norm = sum(b * b for b in right) ** 0.5
+    if left_norm == 0 or right_norm == 0:
+        return 0.0
+    return dot / (left_norm * right_norm)
 
 
 class FakeNeo4jDriver:

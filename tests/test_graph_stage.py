@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fake_embed import FakeEmbedder
 from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
 
@@ -199,7 +200,7 @@ def test_graph_stage_isolates_write_failures(monkeypatch: pytest.MonkeyPatch) ->
     assert frontend_nodes
 
 
-def test_pipeline_stops_at_writing_graph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pipeline_marks_repo_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pool = FakePostgresPool()
     job_id, ids = _create_job(pool, "backend")
     driver = FakeNeo4jDriver()
@@ -221,14 +222,17 @@ def test_pipeline_stops_at_writing_graph(tmp_path: Path, monkeypatch: pytest.Mon
             max_chunk_chars=800,
             driver=driver,
             database="neo4j",
+            embedding_model="fake",
+            embedding_dimensions=384,
+            embedder=FakeEmbedder(),
         )
     )
 
     row = _job_repos(pool, job_id)["backend"]
     repo = asyncio.run(get_repo(pool, ids["backend"]))
     assert repo is not None
-    assert repo["status"] == "writing_graph"
-    assert row["stage"] == "writing_graph"
+    assert repo["status"] == "ready"
+    assert row["stage"] == "ready"
     assert row["counts"]["kept"] == 2
     assert row["counts"]["parsed"] == 2
     assert row["counts"]["imports_resolved"] == 1

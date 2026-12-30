@@ -5,6 +5,8 @@ from asyncpg import Pool
 from neo4j import AsyncDriver
 
 from app.engine.chunk.stage import run_chunk_stage
+from app.engine.embed.model import Embedder
+from app.engine.embed.stage import run_embed_stage
 from app.engine.filter.stage import run_filter_stage
 from app.engine.git.stage import run_clone_stage
 from app.engine.graph.stage import run_graph_stage
@@ -33,6 +35,9 @@ async def run_ingest_pipeline(
     max_chunk_chars: int,
     driver: AsyncDriver | None,
     database: str,
+    embedding_model: str,
+    embedding_dimensions: int,
+    embedder: Embedder | None = None,
 ) -> None:
     logger.info("Ingest started job_id=%s", job_id)
     try:
@@ -65,6 +70,16 @@ async def run_ingest_pipeline(
             chunked,
             driver=driver,
             database=database,
+        )
+        await run_embed_stage(
+            pool,
+            job_id,
+            chunked,
+            driver=driver,
+            database=database,
+            model_name=embedding_model,
+            dimensions=embedding_dimensions,
+            embedder=embedder,
         )
     except Exception:
         logger.exception("Ingest failed job_id=%s", job_id)
