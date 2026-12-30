@@ -476,7 +476,7 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q8 – Investigation loop
 
-**Status**: implemented and tested with scripted replies. The prompt has not been answered by a real model yet: Gemini returned `503` on every attempt so far. Repeat `pytest -m live_llm tests/live/test_investigation.py`
+**Status**: implemented and tested with scripted replies. A real model has used the loop for a plan (see Q10), but the two live questions have not been answered yet. Run `pytest -m live_llm tests/live/test_investigation.py`
 
 **Description**: The loop that turns a question into researched evidence.
 
@@ -523,7 +523,7 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q9 – Grounded answers and citations
 
-**Status**: implemented and tested with scripted replies. The live questions are still open, because Gemini returned `503` on every attempt (`pytest -m live_llm tests/live/test_investigation.py`)
+**Status**: implemented and tested with scripted replies. The live questions are still open, because Gemini returned `503` on every attempt at them (`pytest -m live_llm tests/live/test_investigation.py`)
 
 **Description**: Make sure what the answer claims is backed by code the agent saw.
 
@@ -566,7 +566,29 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q10 – Planning loop
 
+**Status**: implemented and tested with scripted replies, and with scripted plans on the three evaluation repos. `gemini-4-hydrogen` wrote a valid plan for the Rails fixture in two requests and 18 seconds, in `plan` mode and without a review. The full live test in `auto` mode has not passed: two requests did not return in time, and the run ended with an unfinished plan. Repeat `pytest -m live_llm tests/live/test_investigation.py`
+
 **Description**: Produce a plan another engineer could implement.
+
+**Layout** in `app/engine/agent/`:
+
+- `plan.py`: the `start_plan` and `submit_plan` tools, the final `Plan`, and its Markdown form
+- `plan_checks.py`: checks a plan against the repos, repairs it, and finds the callers it misses
+- `review.py`, `prompts.py`, `loop.py`: the plan review, the planning guide, and the modes
+- `find_callers` in `app/engine/retrieval/references.py`: what uses a symbol, with confirmed and guessed links apart
+
+**Decisions**:
+
+- In `auto` mode the model calls `start_plan` when the user wants a change. The limits then rise to `PLAN_BUDGET`, counted from the start of the run. Submitting a plan directly does the same. The tool list and system prompt stay fixed, so the planning guide is sent as a note
+- Every changed or new file needs suggested code, at most 6,000 characters per file and 24,000 per plan. Code for an existing file is accepted only after the model read that file. The Markdown says that the code has not been run
+- A confirmed caller in another file must be in a step or in `impact`, or the plan is sent back. If it is still missing at the end, the server adds it to `impact` as not examined. Guessed callers are added to `risks`
+- A function that the suggested code redefines counts as changed, even if the model does not name it
+- Files that are recorded but not stored may be changed, with a limitation that their content was not read
+- A step may depend only on earlier steps, so cycles are impossible
+- A file that does not exist is sent back, and removed if it is not corrected. The plan then has low confidence
+- If Neo4j fails during the check, the plan is returned with a limitation that callers were not checked
+- Every plan is reviewed if a request for the correction is left. The reviewer also sees the callers and the current code of what changes
+- A run that ends without a plan returns its findings as a low-confidence `answer` that says the plan was not finished
 
 **Phases**:
 
@@ -586,7 +608,7 @@ These are settings. Every model request counts toward the request cap, including
 - Scale detail to the change; a one-line fix gets a short plan
 - Render the plan to Markdown in `answer` as well
 
-**Touch points**: `app/engine/agent/plan.py`, `app/engine/agent/prompts.py`
+**Touch points**: `app/engine/agent/plan.py`, `app/engine/agent/plan_checks.py`, `app/engine/agent/prompts.py`
 
 **Acceptance**: A fixture feature request yields a plan naming the expected files and an affected caller. A plan citing a nonexistent file is sent back. An ambiguous request yields `clarification`, or a plan with assumptions when clarification is off.
 
@@ -651,9 +673,9 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Order
 
-Q0 → Q1 → Q2 → Q3 → Q4 → Q5 → Q6 → Q7 → Q8 → Q9 → Q11 → Q10 → Q12
+Q0 → Q1 → Q2 → Q3 → Q4 → Q5 → Q6 → Q7 → Q8 → Q9 → Q10 → Q11 → Q12
 
-Q11 lands before Q10 so questions can be asked through the API early. Until Q10 is in, `plan` mode is rejected and `auto` behaves as `answer`. The revised-plan part of Q11's acceptance is checked in Q10. Q6 can be built any time before Q8.
+Q10 was moved before Q11, so the API supports every mode from the start. Q6 can be built any time before Q8.
 
 ## Later slices
 

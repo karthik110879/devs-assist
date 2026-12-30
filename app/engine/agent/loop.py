@@ -1,10 +1,10 @@
-"""The investigation loop: the model asks for tools until it answers or a budget runs out."""
+"""The investigation loop: the model asks for tools until it answers, plans, or runs out."""
 
 import asyncio
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any, NoReturn
+from dataclasses import dataclass, field, fields, replace
+from typing import Any, Literal, NoReturn
 
 from app.connectors.llm.base import (
     ChatModel,
@@ -31,7 +31,6 @@ from app.engine.agent.answer import (
     Answer,
     Clarification,
     Draft,
-    FlowStepArguments,
     StopReason,
     one_lower,
     read_answer,
@@ -39,10 +38,24 @@ from app.engine.agent.answer import (
     text_draft,
     weaken,
 )
-from app.engine.agent.arguments import ToolInputError
+from app.engine.agent.arguments import ToolInputError, read_call
 from app.engine.agent.citations import ground
 from app.engine.agent.context import SeedError, build_restart, build_seed, estimate_tokens
-from app.engine.agent.review import SUBMIT_REVIEW, Review, read_review, review_messages
+from app.engine.agent.plan import (
+    START_PLAN,
+    SUBMIT_PLAN,
+    StartPlanArguments,
+    SubmitPlanArguments,
+    submit_plan_tool,
+)
+from app.engine.agent.plan_checks import CheckedPlan, check_plan
+from app.engine.agent.review import (
+    SUBMIT_REVIEW,
+    Review,
+    plan_review_messages,
+    read_review,
+    review_messages,
+)
 from app.engine.agent.tools import Toolbox, ToolOutcome
 
 logger = logging.getLogger(__name__)
@@ -51,6 +64,8 @@ CALLS_PER_TURN = 8
 # Below this many requests, the seed also carries source, so simple questions finish quickly.
 SMALL_BUDGET_REQUESTS = 6
 MAX_FINAL_SECONDS = 60.0
+# A plan with code takes longer to write.
+MAX_PLAN_SECONDS = 100.0
 FINAL_REQUESTS = 2
 STUCK_TURNS = 3
 # Room for one round: the reply and the tool results it brings.
@@ -61,7 +76,11 @@ MAX_CORRECTIONS = 2
 SEARCH_TOOLS = frozenset({"search_code", "grep_code", "find_symbol", "list_files"})
 MIN_SEARCH_TOOLS = 2
 TIME_LIMIT = "the time limit is reached"
-NOT_REVIEWED = "The check of this answer against its sources did not finish."
+NOT_REVIEWED = "The check against the source code did not finish."
+PLAN_UNFINISHED = "The implementation plan was not finished."
+REPO_UNREADABLE = "The repository could not be read. Try again later"
+
+Mode = Literal["auto", "answer", "plan"]
 
 _FAILURES: tuple[tuple[type[LLMError], str], ...] = (
     (LLMAuthError, "The LLM provider rejected the API key or the model"),
@@ -89,7 +108,10 @@ class Budget:
     context_tokens: int = 100_000
     """The size of one prompt."""
     review_rounds: int = 0
-    """How often a second model call may check the answer. It uses the same budget."""
+    """How often a second model call may check the result. It uses the same budget."""
+
+
+PLAN_BUDGET = Budget(requests=8, tool_calls=30, seconds=300.0, review_rounds=1)
 
 
 @dataclass(frozen=True)
@@ -132,10 +154,15 @@ class _History:
     messages: list[Message] = field(default_factory=list)
     tokens: int = 0
     notes_requested: bool = False
+    has_guide: bool = False
 
 
 class Investigation:
-    """One question. `steps`, `usage`, and the toolbox stay readable after a failure or cancel."""
+    """One question or change request.
+
+    In `auto` mode the model decides whether to plan. The limits then rise to `plan_budget`.
+    `steps`, `usage`, and the toolbox stay readable after a failure or cancel.
+    """
 
     def __init__(
         self,
@@ -143,7 +170,9 @@ class Investigation:
         toolbox: Toolbox,
         model: ChatModel,
         *,
+        mode: Mode = "auto",
         budget: Budget | None = None,
+        plan_budget: Budget = PLAN_BUDGET,
         focus_paths: Sequence[str] = (),
         allow_clarification: bool = True,
         on_step: Callable[[Step], None] | None = None,
@@ -153,35 +182,40 @@ class Investigation:
         self.toolbox = toolbox
         self._question = question
         self._model = model
-        self._budget = budget or Budget()
+        self._mode = mode
+        self._is_planning = mode == "plan"
+        self._budget = plan_budget if self._is_planning else budget or Budget()
+        self._plan_budget = plan_budget
         self._focus_paths = focus_paths
         self._on_step = on_step
         self._can_ask = allow_clarification
         # These two never change during a run. Providers check that earlier reasoning still
         # belongs to the same prompt and tools, and reject the request if it does not.
-        self._system = prompts.system_prompt(allow_clarification)
+        self._system = prompts.system_prompt(mode, allow_clarification)
         self._tools = (
             *toolbox.definitions,
-            SUBMIT_ANSWER,
+            *([SUBMIT_ANSWER] if mode != "plan" else []),
+            *([START_PLAN] if mode == "auto" else []),
+            *([submit_plan_tool(toolbox.aliases.values())] if mode != "answer" else []),
             *([ASK_USER] if allow_clarification else []),
         )
         self._fixed_tokens = estimate_tokens(self._system, *map(str, self._tools))
         self._history = _History(tokens=self._fixed_tokens)
+        self._started = 0.0
         self._limits = _Limits(0.0, 0.0)
         self._asked_to_submit = False
         self._has_reply = False
         self._searches: set[str] = set()
         self._corrections = 0
         self._reviews = 0
-        self._rejected: tuple[str, tuple[FlowStepArguments, ...], Review] | None = None
+        self._rejected: tuple[object, Review] | None = None
         # The last submission that was sent back, repaired. It is used if no better one follows.
         self._fallback: Answer | None = None
 
     async def run(self) -> Answer | Clarification:
         """Investigate once. Raises InvestigationFailed, or CancelledError when cancelled."""
-        seconds = self._budget.seconds
-        answer_by = _now() + seconds
-        self._limits = _Limits(answer_by - min(seconds / 3, MAX_FINAL_SECONDS), answer_by)
+        self._started = _now()
+        self._limits = self._new_limits()
         ending = await self._investigate()
         logger.info(
             "Investigation ended: %s after %d requests, %d tool calls, %d tokens",
@@ -191,6 +225,30 @@ class Investigation:
             self._tokens_used,
         )
         return ending
+
+    def _new_limits(self) -> _Limits:
+        seconds = self._budget.seconds
+        answer_by = self._started + seconds
+        reserve = min(seconds / 3, MAX_PLAN_SECONDS if self._is_planning else MAX_FINAL_SECONDS)
+        return _Limits(answer_by - reserve, answer_by)
+
+    def _start_planning(self) -> None:
+        """Raise the limits. The research goes on, even if the smaller ones were reached."""
+        if self._is_planning:
+            return
+        self._is_planning = True
+        old, new = self._budget, self._plan_budget
+        self._budget = Budget(
+            **{
+                item.name: max(getattr(old, item.name), getattr(new, item.name))
+                for item in fields(Budget)
+            }
+        )
+        self._limits = self._new_limits()
+
+    @property
+    def _finish_tool(self) -> str:
+        return SUBMIT_PLAN if self._is_planning else SUBMIT_ANSWER.name
 
     async def _investigate(self) -> Answer | Clarification:
         try:
@@ -202,7 +260,7 @@ class Investigation:
                 include_source=self._budget.requests <= SMALL_BUDGET_REQUESTS,
             )
         except SeedError:
-            raise InvestigationFailed("The repository could not be read. Try again later") from None
+            raise InvestigationFailed(REPO_UNREADABLE) from None
 
         following = _Next(remarks=(seed,))
         while True:
@@ -245,14 +303,17 @@ class Investigation:
                 self.toolbox, self._question, results, budget.context_tokens // 2
             )
             self.toolbox.forget_results()
-            history = self._history = _History()
+            history = self._history = _History(tokens=self._fixed_tokens)
             results, remarks = (), [restart, *remarks]
-            size = self._fixed_tokens + _size(results, remarks)
+        if self._is_planning and not history.has_guide:
+            history.has_guide = True
+            remarks.append(prompts.PLANNING_GUIDE)
+        size = history.tokens + _size(results, remarks)
 
         limits.reached = limits.reached or self._limit_reached(size)
         if limits.reached is not None:
             limits.final_requests += 1
-            remarks.append(prompts.final_note(limits.reached))
+            remarks.append(prompts.final_note(limits.reached, self._finish_tool))
         else:
             if size > budget.context_tokens * NOTES_AT and not history.notes_requested:
                 history.notes_requested = True
@@ -346,10 +407,10 @@ class Investigation:
         text = message.text.strip()
         is_cut = reply.finish_reason == "truncated"
         if is_cut and is_final and text and not message.tool_calls:
-            limitation = "The answer was cut off at the length limit."
-            return self._finish(text_draft(text, self._stop_reason, [limitation]))
+            return self._finish(self._text_draft(text, "The text was cut off at the length limit."))
         if is_cut:
-            return _Next(remarks=(prompts.REPLY_CUT_OFF,))
+            cut_off = prompts.PLAN_CUT_OFF if self._is_planning else prompts.REPLY_CUT_OFF
+            return _Next(remarks=(cut_off,))
         if reply.finish_reason == "malformed" or not (message.tool_calls or text):
             return _Next(remarks=(prompts.REPLY_UNREADABLE,))
 
@@ -358,17 +419,25 @@ class Investigation:
         if message.tool_calls:
             return await self._handle_calls(message.tool_calls)
         if is_final or self._asked_to_submit:
-            return self._finish(text_draft(text, self._stop_reason))
+            return self._finish(self._text_draft(text))
         self._asked_to_submit = True
-        return _Next(remarks=(prompts.ASK_FOR_SUBMISSION,))
+        return _Next(remarks=(prompts.ask_for_submission(self._finish_tool),))
 
     async def _handle_calls(self, calls: Sequence[ToolCall]) -> Answer | Clarification | _Next:
         """A valid finishing call wins. Otherwise run the calls and answer them in order."""
         refused: dict[int, str] = {}
+        started: set[int] = set()
         for position, call in enumerate(calls):
             try:
-                if call.name == SUBMIT_ANSWER.name:
+                if call.name == SUBMIT_ANSWER.name and self._mode != "plan":
                     return await self._judge(read_answer(call, self._stop_reason))
+                if call.name == SUBMIT_PLAN and self._mode != "answer":
+                    self._start_planning()
+                    return await self._judge(read_call(call, SubmitPlanArguments))
+                if call.name == START_PLAN.name and self._mode == "auto":
+                    read_call(call, StartPlanArguments)
+                    self._start_planning()
+                    started.add(position)
                 if call.name == ASK_USER.name and self._can_ask:
                     return read_questions(call)
             except ToolInputError as error:
@@ -376,10 +445,10 @@ class Investigation:
 
         research = 0
         for position, call in enumerate(calls):
-            if position in refused or call.name == "update_notes":
+            if position in refused or position in started or call.name == "update_notes":
                 continue
             if self._limits.reached is not None:
-                refused[position] = prompts.FINISH_FIRST
+                refused[position] = prompts.finish_first(self._finish_tool)
             elif research >= CALLS_PER_TURN:
                 refused[position] = f"Not run: one turn may have {CALLS_PER_TURN} calls. Ask again."
             elif self.usage.tool_calls >= self._budget.tool_calls:
@@ -388,12 +457,14 @@ class Investigation:
                 research += 1
                 self.usage.tool_calls += 1
 
-        allowed = {i: call for i, call in enumerate(calls) if i not in refused}
+        allowed = {i: call for i, call in enumerate(calls) if i not in refused and i not in started}
         outcomes = await self._run_together(allowed)
         results = []
         for position, call in enumerate(calls):
             if position in outcomes:
                 results.append(outcomes[position].result)
+            elif position in started:
+                results.append(ToolResult(call.id, call.name, prompts.START_PLAN_REPLY))
             else:
                 problem = refused.get(position, "Stopped, because the research time ran out.")
                 results.append(ToolResult(call.id, call.name, problem, is_error=True))
@@ -443,31 +514,39 @@ class Investigation:
 
     # --- Checking a submission ---
 
-    async def _judge(self, draft: Draft) -> Answer:
+    async def _judge(self, draft: Draft | SubmitPlanArguments) -> Answer:
         """Accept a submission, or raise ToolInputError to have the model correct it."""
-        answer, problems = self._check(draft)
+        plan = None
+        content: object
+        if isinstance(draft, Draft):
+            answer, problems = self._check(draft)
+            content = (draft.text, draft.flow)
+        else:
+            plan = await self._check_plan(draft)
+            answer, problems = plan.answer, list(plan.problems)
+            content = draft.model_dump(exclude={"confidence", "limitations"})
         if problems and self._corrections < MAX_CORRECTIONS and not self._is_spent():
             self._corrections += 1
-            self._send_back(answer, prompts.ANSWER_REJECTED, problems)
+            self._send_back(answer, prompts.rejected, problems)
         if problems:
             return answer
-        if self._rejected is not None and self._rejected[:2] == (draft.text, draft.flow):
+        if self._rejected is not None and self._rejected[0] == content:
             # Nothing was changed after the review, so its findings still hold.
-            return _with_findings(answer, self._rejected[2])
+            return _with_findings(answer, self._rejected[1])
         if not self._needs_review(answer):
             return answer
 
         self._reviews += 1
-        review = await self._review(draft)
+        review = await self._review(plan or draft)
         if review is None:
             return weaken(answer, "medium", NOT_REVIEWED)
         if not review.has_findings:
             return answer
-        self._rejected = (draft.text, draft.flow, review)
+        self._rejected = (content, review)
         answer = _with_findings(answer, review)
         if self._is_spent():
             return answer
-        self._send_back(answer, prompts.REVIEW_REJECTED, review.for_model())
+        self._send_back(answer, prompts.review_rejected, review.for_model())
 
     def _check(self, draft: Draft) -> tuple[Answer, list[str]]:
         """The answer with everything invalid repaired, and what the model should correct."""
@@ -479,25 +558,45 @@ class Investigation:
                 problems.append(prompts.SEARCH_MORE)
         return answer, problems
 
-    def _send_back(self, answer: Answer, reason: str, points: Sequence[str]) -> NoReturn:
+    async def _check_plan(self, given: SubmitPlanArguments) -> CheckedPlan:
+        try:
+            return await check_plan(
+                given, self.toolbox, self._stop_reason, can_read=self._can_research()
+            )
+        except Exception as error:
+            # The error could quote source text.
+            logger.warning("The plan could not be checked: %s", type(error).__name__)
+            raise InvestigationFailed(REPO_UNREADABLE) from None
+
+    def _send_back(
+        self, answer: Answer, reason: Callable[[str], str], points: Sequence[str]
+    ) -> NoReturn:
         self._fallback = answer
-        logger.info("Answer sent back with %d points", len(points))
-        raise ToolInputError("\n".join([reason, *(f"- {point}" for point in points)]))
+        logger.info("%s sent back with %d points", answer.kind.capitalize(), len(points))
+        finish = SUBMIT_PLAN if answer.kind == "plan" else SUBMIT_ANSWER.name
+        raise ToolInputError("\n".join([reason(finish), *(f"- {point}" for point in points)]))
 
     def _needs_review(self, answer: Answer) -> bool:
         """Review what is easy to get wrong, if a request for the correction is left as well."""
-        if answer.kind != "answer" or self._reviews >= self._budget.review_rounds:
+        if answer.kind == "not_found" or self._reviews >= self._budget.review_rounds:
             return False
+        if answer.kind == "plan":
+            return self._can_research()
         files = {(item.repo_id, item.path) for item in answer.citations}
         is_risky = bool(answer.flow) or len(files) > 1 or answer.confidence == "low"
         return is_risky and self._can_research()
 
-    async def _review(self, draft: Draft) -> Review | None:
+    async def _review(self, submitted: Draft | CheckedPlan) -> Review | None:
         try:
-            messages = await review_messages(self._question, draft, self.toolbox)
-            reply = await self._complete(prompts.REVIEW_SYSTEM, messages, (SUBMIT_REVIEW,))
+            if isinstance(submitted, CheckedPlan):
+                system = prompts.PLAN_REVIEW_SYSTEM
+                messages = await plan_review_messages(self._question, submitted, self.toolbox)
+            else:
+                system = prompts.REVIEW_SYSTEM
+                messages = await review_messages(self._question, submitted, self.toolbox)
+            reply = await self._complete(system, messages, (SUBMIT_REVIEW,))
         except Exception as error:
-            # The answer stands without a review. The error could quote source text.
+            # The result stands without a review. The error could quote source text.
             logger.warning("The review failed: %s", type(error).__name__)
             return None
         return None if reply is None else read_review(reply)
@@ -516,21 +615,26 @@ class Investigation:
         for call in reply.message.tool_calls:
             text = call.arguments.get("answer") if call.name == SUBMIT_ANSWER.name else None
             if isinstance(text, str) and text.strip():
-                return text_draft(text, self._stop_reason)
+                return self._text_draft(text)
         return None
+
+    def _text_draft(self, text: str, *limitations: str) -> Draft:
+        if self._is_planning:
+            limitations = (PLAN_UNFINISHED, *limitations)
+        return text_draft(text, self._stop_reason, limitations)
 
     def _draft_from_notes(self) -> Draft:
         notes = self.toolbox.notes
         lines = [f"- {finding}" for finding in notes.findings]
-        text = "\n".join(
-            ["The investigation ended before an answer was written. Findings so far:", *lines]
+        what = "a plan" if self._is_planning else "an answer"
+        ended = f"The investigation ended before {what} was written"
+        text = (
+            "\n".join([f"{ended}. Findings so far:", *lines])
             if lines
-            else [
-                "The investigation ended before an answer was written, and no findings were saved."
-            ]
+            else f"{ended}, and no findings were saved."
         )
-        reason = f"No complete answer: {self._limits.reached}."
-        return text_draft(text, self._stop_reason, [reason, *notes.todo])
+        reason = f"No complete {what.split()[1]}: {self._limits.reached}."
+        return self._text_draft(text, reason, *notes.todo)
 
 
 def _with_findings(answer: Answer, review: Review) -> Answer:

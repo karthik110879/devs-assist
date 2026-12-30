@@ -277,9 +277,9 @@ class Toolbox:
         self.aliases: Mapping[PinnedRepo, str] = {
             repo: alias for alias, repo in self._repos.items()
         }
-        self._pool = pool
-        self._driver = driver
-        self._database = database
+        self.pool = pool
+        self.driver = driver
+        self.database = database
         self._model_name = model_name
         self._dimensions = dimensions
         self._embedder = embedder
@@ -466,7 +466,7 @@ class Toolbox:
         (repo,) = repos
         await self._count_files(repos, arguments.directory)
         overview = await repo_overview(
-            self.reader, self._pool, self._driver, self._database, repo, arguments.directory
+            self.reader, self.pool, self.driver, self.database, repo, arguments.directory
         )
         catalog = await self.reader.catalog(repo)
         render_overview(page, overview, {path: item.line_count for path, item in catalog.items()})
@@ -493,8 +493,8 @@ class Toolbox:
         total = await self._count_files(repos, arguments.path)
         found = await hybrid_search(
             self.reader,
-            self._driver,
-            self._database,
+            self.driver,
+            self.database,
             repos,
             arguments.query,
             model_name=self._model_name,
@@ -519,8 +519,8 @@ class Toolbox:
         total = await self._count_files(repos, arguments.path)
         found = await grep(
             self.reader,
-            self._driver,
-            self._database,
+            self.driver,
+            self.database,
             repo,
             arguments.pattern,
             is_regex=arguments.is_regex,
@@ -544,8 +544,8 @@ class Toolbox:
     ) -> str:
         (repo,) = repos
         matches = await find_symbol(
-            self._driver,
-            self._database,
+            self.driver,
+            self.database,
             repo,
             arguments.name,
             kinds=arguments.kinds or SYMBOL_LABELS,
@@ -612,8 +612,8 @@ class Toolbox:
         if arguments.target is not None:
             return await self._connect(page, repo, starts[0], arguments.target)
         walk = await explore(
-            self._driver,
-            self._database,
+            self.driver,
+            self.database,
             repo,
             starts,
             direction=arguments.direction,
@@ -636,7 +636,7 @@ class Toolbox:
         end = found.name
         if start == end:
             raise ToolInputError("target: this is the start symbol; name a different one")
-        path = await find_path(self._driver, self._database, repo, start, end)
+        path = await find_path(self.driver, self.database, repo, start, end)
         ends = f"{safe_name(start)} to {safe_name(end)}"
         summary = f"Looked for a path from {start} to {end}"
         if path is None:
@@ -654,7 +654,7 @@ class Toolbox:
         (repo,) = repos
         (match,) = await self._resolve_all(repo, [arguments.symbol])
         found = await find_references(
-            self.reader, self._driver, self._database, repo, match.name, limit=REFERENCES
+            self.reader, self.driver, self.database, repo, match.name, limit=REFERENCES
         )
         count = f"{len(found.references)}{' or more' if found.truncated else ''}"
         page.add(f"{count} uses of {safe_name(match.name)}")
@@ -688,7 +688,7 @@ class Toolbox:
 
     async def _resolve(self, repo: PinnedRepo, name: str) -> SymbolMatch:
         """Find the one symbol a name stands for."""
-        matches = await find_symbol(self._driver, self._database, repo, name, limit=50)
+        matches = await find_symbol(self.driver, self.database, repo, name, limit=50)
         exact = [match for match in matches if match.exact]
         same = [match for match in exact if match.name == name]
         if same or len(exact) == 1:

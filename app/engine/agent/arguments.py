@@ -1,7 +1,7 @@
 """Tool arguments: shared types, validation, and the JSON Schemas sent to providers."""
 
 from collections.abc import Mapping
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints, ValidationError
 
@@ -38,17 +38,23 @@ def as_list(value: object) -> object:
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Names = Annotated[list[Name], BeforeValidator(as_list)]
+Confidence = Literal["high", "medium", "low"]
 
 
 def read_call[ArgumentsT: BaseModel](call: ToolCall, arguments: type[ArgumentsT]) -> ArgumentsT:
     if call.error is not None:
         raise ToolInputError(call.error)
-    # Models often send null for an argument they mean to leave out.
-    given = {key: value for key, value in call.arguments.items() if value is not None}
     try:
-        return arguments.model_validate(given)
+        return arguments.model_validate(_without_nulls(call.arguments))
     except ValidationError as error:
         raise ToolInputError(_explain(error, arguments)) from None
+
+
+def _without_nulls(value: Any) -> Any:
+    """Models often send null for an argument they mean to leave out."""
+    if isinstance(value, Mapping):
+        return {key: _without_nulls(item) for key, item in value.items() if item is not None}
+    return [_without_nulls(item) for item in value] if isinstance(value, list) else value
 
 
 def portable_schema(arguments: type[BaseModel]) -> dict[str, Any]:

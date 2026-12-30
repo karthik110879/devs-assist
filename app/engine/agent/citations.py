@@ -59,12 +59,12 @@ class Place:
 
 
 def ground(draft: Draft, evidence: EvidenceRegistry, aliases: Mapping[PinnedRepo, str]) -> Grounded:
-    return _Grounding(evidence, aliases).run(draft)
+    return Grounding(evidence, aliases).run(draft)
 
 
 def cited_places(draft: Draft, evidence: EvidenceRegistry) -> dict[str, Place]:
     """What a draft cites, by the ids it uses, in order of first use."""
-    grounding = _Grounding(evidence, {})
+    grounding = Grounding(evidence, {})
     grounding.run(draft)
     return grounding.places
 
@@ -74,7 +74,9 @@ def without_markers(text: str) -> str:
     return _NUMBER.sub(lambda match: f"{match[1]}{match[2]}" if match[2] else "", text).strip()
 
 
-class _Grounding:
+class Grounding:
+    """One numbering of citations, shared by every text of an answer or plan."""
+
     def __init__(self, evidence: EvidenceRegistry, aliases: Mapping[PinnedRepo, str]) -> None:
         self.places: dict[str, Place] = {}
         self._evidence = evidence
@@ -84,18 +86,18 @@ class _Grounding:
         self._limitations: list[str] = []
 
     def run(self, draft: Draft) -> Grounded:
-        text = self._rewrite(draft.text)
+        text = self.rewrite(draft.text)
         cited = [self._step_places(order, step) for order, step in enumerate(draft.flow, 1)]
         flow = [
             FlowStep(
                 order,
-                self._rewrite(step.description),
+                self.rewrite(step.description),
                 self._numbers(places),
                 self._supported_basis(step.basis, places),
             )
             for order, (step, places) in enumerate(zip(draft.flow, cited, strict=True), 1)
         ]
-        limitations = [self._rewrite(item) for item in draft.limitations]
+        limitations = [self.rewrite(item) for item in draft.limitations]
         if self._problems:
             self._limitations.append(
                 "Some citations were missing or did not match the code that was read."
@@ -126,16 +128,30 @@ class _Grounding:
             tuple(item for item in (*limitations, *self._limitations) if item),
             draft.stop_reason,
             tuple(flow),
-            tuple(self._citations.values()),
+            self.citations,
         )
         return Grounded(answer, tuple(self._problems)[:MAX_PROBLEMS])
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        return tuple(self._problems)
+
+    @property
+    def citations(self) -> tuple[Citation, ...]:
+        return tuple(self._citations.values())
+
+    def clean_code(self, code: str) -> str:
+        """Remove our ids from suggested code, where they mean nothing."""
+        return _MARKER_IN_CODE.sub(
+            lambda match: "" if self._is_known(match.group(1)) else match.group(0), code
+        )
 
     def _problem(self, text: str) -> None:
         self._problems[text] = None
 
     # --- Markers in text ---
 
-    def _rewrite(self, text: str) -> str:
+    def rewrite(self, text: str) -> str:
         """Replace evidence ids with citation numbers, and remove what cannot be cited."""
         parts: list[str] = []
         position = 0

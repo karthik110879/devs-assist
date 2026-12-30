@@ -8,11 +8,15 @@ from typing import Literal
 
 from neo4j import AsyncDriver
 
-from app.engine.retrieval.graph import explore
+from app.engine.retrieval.graph import DEFAULT_EDGES, explore
 from app.engine.retrieval.scope import PinnedRepo
 from app.engine.retrieval.source import GrepMatch, SourceReader, grep
 
 Origin = Literal["graph_exact", "graph_heuristic", "text"]
+
+# High enough for the most used symbols, which had up to 28 calling files when measured.
+CALLER_FAN_OUT = 100
+MAX_CALLER_NODES = 500
 
 _ORDER = {"graph_exact": 0, "graph_heuristic": 1, "text": 2}
 
@@ -35,6 +39,57 @@ class Reference:
 class ReferenceList:
     references: tuple[Reference, ...]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class Caller:
+    """A graph link to `target`. It is a guess unless `is_exact`."""
+
+    path: str
+    line: int | None
+    symbol: str | None
+    target: str
+    is_exact: bool
+
+
+async def find_callers(
+    driver: AsyncDriver | None,
+    database: str,
+    repo: PinnedRepo,
+    names: Sequence[str],
+    *,
+    include_imports: bool = False,
+) -> tuple[tuple[Caller, ...], bool]:
+    """List what uses the symbols, confirmed links first, and whether the list was cut short.
+
+    The methods of a class count as part of it. Calls the graph missed are not in the list.
+    """
+    walk = await explore(
+        driver,
+        database,
+        repo,
+        names,
+        direction="in",
+        edge_kinds=(*DEFAULT_EDGES, "IMPORTS") if include_imports else DEFAULT_EDGES,
+        fan_out=CALLER_FAN_OUT,
+        max_nodes=MAX_CALLER_NODES,
+    )
+    nodes = {node.name: node for node in walk.nodes}
+    callers = {
+        Caller(
+            str(nodes[edge.from_name].path),
+            edge.line,
+            None if edge.from_name == nodes[edge.from_name].path else edge.from_name,
+            edge.to_name,
+            edge.resolution == "exact",
+        )
+        for edge in walk.edges
+        if edge.kind != "DEFINES" and nodes[edge.from_name].path is not None
+    }
+    ordered = sorted(
+        callers, key=lambda item: (not item.is_exact, item.path, item.line or 0, item.target)
+    )
+    return tuple(ordered), bool(walk.cut_nodes) or walk.node_limit_reached
 
 
 async def find_references(

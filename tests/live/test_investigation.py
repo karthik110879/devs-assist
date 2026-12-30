@@ -1,7 +1,7 @@
 """Real questions about the Rails fixture, on the model in `.env`. Run with `pytest -m live_llm`.
 
-This spends quota: up to 5 requests per question, plus any retries. The repo is on the fakes, so
-only the model is real, and only fixture code is sent to it.
+This spends quota: up to 5 requests per question and 8 for the plan, plus any retries. The repo is
+on the fakes, so only the model is real, and only fixture code is sent to it.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ pytestmark = pytest.mark.live_llm
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 FLOW_QUESTION = "What happens when someone publishes a job, from the route to the model?"
+CHANGE = "Let Notifier.call take an urgent flag, and set it when a job is created."
 MISSING_FEATURE = "How does this app charge a customer's credit card?"
 
 
@@ -31,6 +32,14 @@ def test_a_flow_question() -> None:
 
 def test_an_unanswerable_question() -> None:
     assert _ask(MISSING_FEATURE).kind == "not_found"
+
+
+def test_a_plan() -> None:
+    answer = _ask(CHANGE)
+    assert answer.kind == "plan" and answer.plan is not None
+    paths = {file.path for step in answer.plan.steps for file in step.files}
+    assert {"app/services/notifier.rb", "app/controllers/jobs_controller.rb"} <= paths
+    assert answer.citations and "[E" not in answer.text
 
 
 def _ask(question: str) -> Answer:

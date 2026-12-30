@@ -112,9 +112,9 @@ Each repo records the index version and embedding model it was ingested with. Re
 
 ### Investigation loop
 
-`Investigation` in `app/engine/agent/loop.py` answers one question. It gives the model a starting context (repo overview, best matches, their links and source), runs the tools the model asks for, and repeats until the model answers or a limit is reached. There is no endpoint for it yet.
+`Investigation` in `app/engine/agent/loop.py` answers one question or plans one change. It gives the model a starting context (repo overview, best matches, their links and source), runs the tools the model asks for, and repeats until the model answers or a limit is reached. There is no endpoint for it yet.
 
-- It returns a checked `Answer` or a `Clarification` with questions for the user.
+- It returns a checked `Answer`, which can hold a plan, or a `Clarification` with questions for the user.
 - `Budget` limits requests, tool calls, time, and tokens. One request is always kept for the answer.
 - When a limit ends the research, the model answers from what it has and lists what is missing.
 - If the provider fails or the quota runs out, it raises `InvestigationFailed`. The steps, notes, and evidence so far stay available.
@@ -129,7 +129,17 @@ Every answer is checked before it is returned, however the run ends.
 - `not_found` is accepted after two different search tools have run. If the budget does not allow a second one, it comes with low confidence and a limitation.
 - `Budget(review_rounds=1)` adds a second model call that compares riskier answers with the lines they cite, and sends unsupported claims back. It is off by default, because free quotas are small.
 
-`pytest -m live_llm tests/live/test_investigation.py` runs two real questions on the Rails test fixture. Each uses up to 5 requests, plus any retries.
+### Implementation plans
+
+If the user asks for a change, the result is an `Answer` with `kind="plan"`. Its `plan` holds the steps, files, suggested code, impact, risks, and tests, and its `text` is the same plan as Markdown.
+
+- `mode="auto"` lets the model decide between an answer and a plan. `answer` and `plan` fix the choice.
+- Plans use the larger `PLAN_BUDGET`: 8 requests, 30 tool calls, 5 minutes, and one review.
+- Files to change must exist, and new files must fit the existing directories. The model must read a file before it suggests code for it.
+- The plan must deal with every confirmed caller of the code it changes. Callers it leaves out are listed as not examined, and guessed ones as risks. Dynamic calls can still be missed.
+- Suggested code is never run. Nothing in the repo is changed.
+
+`pytest -m live_llm tests/live/test_investigation.py` runs two real questions and one plan on the Rails test fixture. A question uses up to 5 requests and the plan up to 8, plus any retries.
 
 See `ticket_file.md` for the ingest tickets and `retrieval_ticket_file.md` for the retrieval tickets. Retrieval work lands on `feature/code-retrieval`.
 

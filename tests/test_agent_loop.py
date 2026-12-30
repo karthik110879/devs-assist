@@ -95,7 +95,8 @@ def _run(investigation: Investigation) -> Answer | Clarification:
 
 def _check_conversation(investigation: Investigation) -> None:
     """What every provider requires of a conversation, whatever happened in it."""
-    requests = [item for item in _requests(investigation) if item[0] != prompts.REVIEW_SYSTEM]
+    reviews = (prompts.REVIEW_SYSTEM, prompts.PLAN_REVIEW_SYSTEM)
+    requests = [item for item in _requests(investigation) if item[0] not in reviews]
     for system, messages, definitions in requests:
         assert (system, definitions) == (requests[0][0], requests[0][2])
         assert isinstance(messages[0], UserMessage)
@@ -193,7 +194,7 @@ def test_plain_text_is_asked_for_once_then_kept() -> None:
     investigation = _start(text_reply("First try"), READ, text_reply("Job tracks it [E1]"))
     ending = _run(investigation)
     assert _parts(ending) == ("answer", "Job tracks it [1]", "low", (), "answered")
-    assert prompts.ASK_FOR_SUBMISSION in _note(investigation, 1)
+    assert prompts.ask_for_submission("submit_answer") in _note(investigation, 1)
     assert _requests(investigation)[1][1][1].text == "First try"
 
 
@@ -345,9 +346,9 @@ def test_an_unsupported_claim_starts_another_round() -> None:
     ending = _run(investigation)
     assert _parts(ending) == ("answer", "Job tracks it [1]", "high", (), "answered")
     (result,) = _last_message(investigation, 2).results
-    assert result.is_error and prompts.REVIEW_REJECTED in result.content
+    assert result.is_error and prompts.review_rejected("submit_answer") in result.content
     assert "Not supported: Job sends mail [E1] (E1 shows no mail)" in result.content
-    assert "Not answered: What fails" in result.content
+    assert "Not covered: What fails" in result.content
     assert investigation.steps[-1].tool == "read_code"
     # One round was allowed, so the new answer is not reviewed.
     assert len(_reviews(investigation)) == 1 and investigation.usage.turns == 4
@@ -355,7 +356,7 @@ def test_an_unsupported_claim_starts_another_round() -> None:
 
 UNCONFIRMED = (
     "The cited code does not confirm this: Job sends mail",
-    "Not answered: What fails",
+    "Not covered: What fails",
 )
 
 
@@ -554,7 +555,7 @@ def test_tool_call_limit() -> None:
     assert [item.is_error for item in _last_message(investigation, 1).results] == [0, 0, 1]
     assert "the tool call limit is reached" in _note(investigation, 1)
     # A refused call still leaves one more chance to answer.
-    assert _last_message(investigation).results[0].content == prompts.FINISH_FIRST
+    assert _last_message(investigation).results[0].content == prompts.finish_first("submit_answer")
     assert investigation.usage.tool_calls == 2
 
 

@@ -62,5 +62,8 @@ class EvidenceRegistry:
         """Whether every line was shown as source, under this id or any other."""
         return self._read.get((repo, path), set()).issuperset(range(start_line, end_line + 1))
 
+    def lines_read(self, repo: PinnedRepo, path: str) -> frozenset[int]:
+        return frozenset(self._read.get((repo, path), ()))
+
     def all(self) -> tuple[Evidence, ...]:
         return tuple(self._by_id.values())

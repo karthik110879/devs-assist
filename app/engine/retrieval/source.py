@@ -146,7 +146,7 @@ class SourceReader:
         found = await self.load(repo, [path])
         if path in found:
             return found[path]
-        similar = _similar_paths(path, await self.catalog(repo))
+        similar = similar_paths(path, await self.catalog(repo))
         hint = f" Similar paths: {', '.join(similar)}" if similar else ""
         raise PathNotFound(f"No stored file at {path}.{hint}")
 
@@ -403,7 +403,7 @@ async def _enclosing_symbols(
     return names
 
 
-def _similar_paths(path: str, catalog: Iterable[str]) -> list[str]:
+def similar_paths(path: str, catalog: Iterable[str]) -> list[str]:
     name = PurePosixPath(path).name.lower()
     by_name: dict[str, list[str]] = {}
     for item in catalog:

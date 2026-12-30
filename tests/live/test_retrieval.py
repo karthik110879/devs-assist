@@ -6,6 +6,7 @@ Two copies of one repo are indexed, so a query that forgets its repo filter retu
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from retrieval_world import World, fixture_files
 from app.connectors.llm.base import ToolCall
 from app.connectors.neo4j import Neo4jConnector
 from app.core.config import Settings
-from app.engine.agent import Answer, Investigation
+from app.engine.agent import PLAN_BUDGET, Answer, Investigation
 from app.engine.graph.nodes import delete_repo_graph
 from app.engine.graph.schema import ensure_schema
 from app.engine.retrieval import index
@@ -31,7 +32,7 @@ from app.engine.retrieval.graph import (
 )
 from app.engine.retrieval.index import read_rows
 from app.engine.retrieval.overview import KEY_SYMBOLS, repo_overview
-from app.engine.retrieval.references import find_references
+from app.engine.retrieval.references import find_callers, find_references
 from app.engine.retrieval.scope import PinnedRepo
 from app.engine.retrieval.search import find_symbol, hybrid_search
 from app.engine.retrieval.source import grep
@@ -92,6 +93,10 @@ def _references(name: str) -> Check:
     )
 
 
+def _callers(*names: str, **options: Any) -> Check:
+    return lambda world, repo: find_callers(world.driver, world.database, repo, names, **options)
+
+
 @pytest.mark.parametrize(
     "check",
     [
@@ -108,6 +113,8 @@ def _references(name: str) -> Check:
         _path("app/views/shared/_footer.html.erb", f"{JOB}.sync"),
         _references(JOB),
         _references(f"{JOB}.publish!"),
+        _callers(JOB, "app/services/notifier.rb::Notifier.call"),
+        _callers("app/views/shared/_footer.html.erb", include_imports=True),
         lambda world, repo: grep(world.reader, world.driver, world.database, repo, "job_params"),
         lambda world, repo: find_symbol(world.driver, world.database, repo, "JobsController#show"),
     ],
@@ -161,6 +168,33 @@ def test_an_investigation_runs_the_same(runner: Callable) -> None:
     real, fake = runner(_check)
     # Parallel tools are listed in the order they finish, which is up to the database.
     assert sorted(real[-2:]) == sorted(fake[-2:]) and set(real) == set(fake)
+
+
+def test_a_plan_is_checked_the_same(runner: Callable) -> None:
+    async def _check(world: World, repo: PinnedRepo) -> Any:
+        path = "app/services/notifier.rb"
+        change = {"path": path, "action": "modify", "symbols": ["Notifier.call"], "code": "# new"}
+        plan = {
+            "title": "Urgent mail",
+            "goal": "Mail urgent jobs first",
+            "current_behavior": "It does nothing [E1]",
+            "approach": "Add an option",
+            "steps": [{"description": "Add it", "files": [change]}],
+            "tests": [],
+            "acceptance_criteria": [],
+            "confidence": "high",
+        }
+        toolbox = world.toolbox(repo)
+        toolbox.evidence.add(repo, path, 1, 4)
+        model = FakeChatModel(*[tool_reply(("submit_plan", plan))] * 3)
+        budget = replace(PLAN_BUDGET, review_rounds=0)
+        ending = await Investigation("Plan it", toolbox, model, plan_budget=budget).run()
+        assert isinstance(ending, Answer) and ending.plan is not None
+        return ending.text, ending.limitations, model.requests[-1][1][-1].results[0].content
+
+    real, fake = runner(_check)
+    assert real == fake
+    assert "app/controllers/jobs_controller.rb uses Notifier.call" in real[2]
 
 
 def test_overview_agrees(runner: Callable) -> None:

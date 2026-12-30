@@ -5,7 +5,7 @@ from retrieval_world import World, fixture_files
 
 from app.engine.retrieval.errors import SymbolNotFound
 from app.engine.retrieval.graph import explore, find_path
-from app.engine.retrieval.references import find_references
+from app.engine.retrieval.references import CALLER_FAN_OUT, find_callers, find_references
 from app.engine.retrieval.scope import PinnedRepo
 
 ROUTES = "config/routes.rb"
@@ -33,9 +33,11 @@ def _path(world: World, repo: PinnedRepo, start: str, end: str):
 
 
 def _references(world: World, repo: PinnedRepo, name: str, **options):
-    return asyncio.run(
-        find_references(world.reader, world.driver, "neo4j", repo, name, **options)
-    )
+    return asyncio.run(find_references(world.reader, world.driver, "neo4j", repo, name, **options))
+
+
+def _callers(world: World, repo: PinnedRepo, *names: str, **options):
+    return asyncio.run(find_callers(world.driver, "neo4j", repo, names, **options))
 
 
 def test_walk_follows_a_rails_flow_level_by_level(world: World) -> None:
@@ -210,3 +212,35 @@ def test_class_references_include_its_methods(world: World) -> None:
 def test_references_handle_ruby_name_endings(world: World) -> None:
     found = _references(world, _add(world, "rails_app"), f"{JOB}.publish!")
     assert [(item.line, item.origin) for item in found.references] == [(24, "graph_heuristic")]
+
+
+def test_callers_say_whether_the_link_is_certain(world: World) -> None:
+    repo = _add(world, "rails_app")
+    path = JOBS.partition("::")[0]
+
+    (caller,), is_cut = _callers(world, repo, "app/services/notifier.rb::Notifier.call")
+    assert (caller.path, caller.symbol, caller.is_exact) == (path, f"{JOBS}.create", True)
+    assert caller.line == 16 and not is_cut
+    (guess,), _ = _callers(world, repo, f"{JOB}.publish!")
+    assert (guess.symbol, guess.is_exact) == (f"{JOBS}.publish", False)
+    # A route is a use by the file itself.
+    (route,), _ = _callers(world, repo, f"{JOBS}.publish")
+    assert (route.path, route.symbol) == (ROUTES, None)
+    mixed, _ = _callers(world, repo, JOB)
+    assert [item.is_exact for item in mixed] == sorted((x.is_exact for x in mixed), reverse=True)
+    (view,), _ = _callers(world, repo, "app/views/shared/_footer.html.erb")
+    assert view.path == "app/views/jobs/show.html.erb"
+    assert _callers(world, repo, "app/views/jobs/index.html.erb", f"{JOBS}.job_params")[1] is False
+
+
+def test_callers_of_a_file_include_imports(world: World) -> None:
+    repo = _add(world, {"lib.py": "x = 1\n", "use.py": "import lib\n"})
+    assert _callers(world, repo, "lib.py") == ((), False)
+    (caller,), _ = _callers(world, repo, "lib.py", include_imports=True)
+    assert (caller.path, caller.target) == ("use.py", "lib.py")
+
+
+def test_too_many_callers_are_reported(world: World) -> None:
+    calls = "".join(f"def f{number}():\n    go()\n" for number in range(CALLER_FAN_OUT + 1))
+    callers, is_cut = _callers(world, _add(world, {"a.py": "def go(): pass\n" + calls}), "a.py::go")
+    assert len(callers) == CALLER_FAN_OUT and is_cut

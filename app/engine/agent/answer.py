@@ -10,12 +10,14 @@ from pydantic import BeforeValidator, Field, StringConstraints
 from app.connectors.llm.base import Tool, ToolCall
 from app.engine.agent.arguments import (
     Arguments,
+    Confidence,
     Name,
     Names,
     as_list,
     portable_schema,
     read_call,
 )
+from app.engine.agent.plan import Plan
 
 MAX_ANSWER_CHARS = 20_000
 MAX_LIMITATIONS = 10
@@ -23,7 +25,6 @@ MAX_QUESTIONS = 3
 MAX_FLOW_STEPS = 20
 
 AnswerKind = Literal["answer", "not_found"]
-Confidence = Literal["high", "medium", "low"]
 Basis = Literal["code", "graph_exact", "graph_heuristic", "inferred"]
 StopReason = Literal["answered", "budget_exhausted"]
 
@@ -136,15 +137,17 @@ class FlowStep:
 
 @dataclass(frozen=True)
 class Answer:
-    """A checked answer. Every `[1]` in its texts is the id of one of its citations."""
+    """A checked answer or plan. Every `[1]` in its texts is the id of one of its citations."""
 
-    kind: AnswerKind
+    kind: AnswerKind | Literal["plan"]
     text: str
     confidence: Confidence
     limitations: tuple[str, ...] = ()
     stop_reason: StopReason = "answered"
     flow: tuple[FlowStep, ...] = ()
     citations: tuple[Citation, ...] = ()
+    plan: Plan | None = None
+    """Set for a plan, whose Markdown form is then in `text`."""
 
 
 @dataclass(frozen=True)
