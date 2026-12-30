@@ -103,12 +103,23 @@ Each repo records the index version and embedding model it was ingested with. Re
 
 ### Agent tools
 
-`Toolbox` in `app/engine/agent/` offers those functions to a language model as nine tools: `repo_overview`, `list_files`, `search_code`, `grep_code`, `find_symbol`, `read_code`, `explore_graph`, `find_references`, and `update_notes`. Nothing calls it yet; the investigation loop comes next.
+`Toolbox` in `app/engine/agent/` offers those functions to a language model as nine tools: `repo_overview`, `list_files`, `search_code`, `grep_code`, `find_symbol`, `read_code`, `explore_graph`, `find_references`, and `update_notes`. The investigation loop below calls it.
 
 - It is created for the pinned repos of one query, so no call can reach another repo. The tools only read.
 - Each piece of code it shows gets an id such as `E7`, which stands for a repo, commit, path, and line range. Answers will cite these ids.
 - Results are capped, and a cut result says how to get the rest.
 - A bad argument, an unknown path, or a failed lookup comes back as an error message for the model, not as an exception.
+
+### Investigation loop
+
+`Investigation` in `app/engine/agent/loop.py` answers one question. It gives the model a starting context (repo overview, best matches, their links and source), runs the tools the model asks for, and repeats until the model answers or a limit is reached. There is no endpoint for it yet.
+
+- It returns a `Draft` answer or a `Clarification` with questions for the user. The evidence ids in a draft are not checked yet; that is ticket Q9.
+- `Budget` limits requests, tool calls, time, and tokens. One request is always kept for the answer.
+- When a limit ends the research, the model answers from what it has and lists what is missing.
+- If the provider fails or the quota runs out, it raises `InvestigationFailed`. The steps, notes, and evidence so far stay available.
+
+`pytest -m live_llm tests/live/test_investigation.py` runs one real question on the Rails test fixture. It uses up to 5 requests, plus any retries.
 
 See `ticket_file.md` for the ingest tickets and `retrieval_ticket_file.md` for the retrieval tickets. Retrieval work lands on `feature/code-retrieval`.
 
@@ -340,7 +351,7 @@ They use the Neo4j instance in `.env`, apply the current schema, write a few tho
 After changing a language model adapter, run one tool round trip on the model in `.env`:
 
 ```bash
-pytest -m live_llm
+pytest -m live_llm tests/live/test_llm.py
 ```
 
 This spends at least 2 requests of your quota, so `pytest -m live` leaves it out. It is skipped when no key is set.

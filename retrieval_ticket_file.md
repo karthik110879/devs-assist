@@ -476,7 +476,29 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q8 – Investigation loop
 
+**Status**: implemented and tested with scripted replies. The prompt has not run on a real model yet; that check is waiting for a key (`pytest -m live_llm`)
+
 **Description**: The loop that turns a question into researched evidence.
+
+**Layout** in `app/engine/agent/`:
+
+- `loop.py`: `Investigation`, its `Budget`, and the rules for ending a run
+- `context.py`: the starting context, and the fresh history used when the old one grows too long
+- `prompts.py`: the system prompt and the short notes sent during a run
+- `answer.py`: the `submit_answer` and `ask_user` tools, and the `Draft` and `Clarification` they produce
+- `arguments.py`: argument validation and schemas, shared by all tools
+
+**Decisions**:
+
+- A basic `submit_answer` is here, because the loop needs a way to finish. Only its shape is checked. Q9 adds flow steps, evidence checks, citations, and the review
+- The system prompt and tool list never change during a run, because newer Claude models reject a request whose earlier reasoning no longer matches them. On the final request, research calls are refused instead of removed
+- Our notes to the model travel beside the tool results, not inside them, because the model is told not to follow text in results
+- The final request is reserved. It is forced by the request, tool call, token, or time limit, or by three turns in a row with nothing new. The ending is then `budget_exhausted`. The last third of the time, at most 60 seconds, is kept for it
+- If the final request brings no usable answer, the draft is built from the saved notes with low confidence
+- Retries count as requests. Because a request can retry twice on its own, a run with provider errors near the end can exceed its request limit by up to four
+- The starting context looks up links for each of the top five hits separately, because a file without links would fail a combined call. With 6 requests or fewer, it also holds the source of those hits. On the 30 evaluation questions it is about 19,000 characters, and shows some evidence for 59% of the expected facts
+- `Budget` holds the free answer defaults, plus 400,000 tokens per query and 100,000 per prompt. The settings for it come with Q11
+- A failed model request raises `InvestigationFailed` with a message that is safe to show. The steps, usage, notes, and evidence stay on the `Investigation`
 
 **Tasks**:
 
@@ -493,7 +515,7 @@ These are settings. Every model request counts toward the request cap, including
 - On budget exhaustion, answer from the evidence gathered and list what is missing
 - If the provider quota runs out mid-query, fail with a clear message and keep the steps taken
 
-**Touch points**: `app/engine/agent/loop.py`, `app/engine/agent/prompts.py`, `app/engine/agent/context.py`
+**Touch points**: `app/engine/agent/`, `app/connectors/llm/`
 
 **Acceptance**: Scripted runs cover a normal finish, parallel calls, tool errors, each budget limit, context trimming, and cancellation.
 
@@ -505,7 +527,7 @@ These are settings. Every model request counts toward the request cap, including
 
 **Tasks**:
 
-- `submit_answer` takes Markdown with evidence markers, optional flow steps, confidence, and limitations
+- Add optional flow steps to `submit_answer`, which Q8 created with Markdown, confidence, and limitations
 - Deterministic checks: every marker exists; cited ranges lie inside evidence; an `answer` has at least one citation; flow steps are ordered and cited
 - Build citations on the server from the registry. Add a commit-pinned URL for known hosts such as GitHub
 - Review pass for flow, multi-file, and low-confidence answers: a separate model call compares claims with the cited code and returns unsupported claims and gaps. Send those back to the loop once. Skip this pass when review rounds are `0`; deterministic checks always run
@@ -565,6 +587,7 @@ These are settings. Every model request counts toward the request cap, including
 - Cap concurrent queries. On startup, mark leftover `queued` and `running` queries `failed`
 - Deleting a repo deletes related conversations; put this in shared engine code
 - Log query id, tool names, durations, token usage, and stop reason only
+- Add settings for the Q8 budgets, call `open_scope` before a run and `verify_scope` after it
 
 **Touch points**: `app/modules/query/`, `app/api/router.py`, `app/engine/store/`, `app/main.py`
 

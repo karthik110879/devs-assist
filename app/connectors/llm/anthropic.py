@@ -119,7 +119,9 @@ class AnthropicModel:
                     }
                     for result in message.results
                 ]
-                turns.append({"role": "user", "content": results})
+                # Text is only allowed after the results, and in the same message.
+                note = [{"type": "text", "text": message.note}] if message.note else []
+                turns.append({"role": "user", "content": [*results, *note]})
             elif message.provider == self.provider and message.raw:
                 turns.append({"role": "assistant", "content": message.raw})
             elif text := carried_text(message, self.provider):

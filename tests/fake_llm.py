@@ -1,6 +1,6 @@
 """A scripted ChatModel, for testing code that talks to a model."""
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from app.connectors.llm.base import (
@@ -19,12 +19,14 @@ USAGE = Usage(input_tokens=10, output_tokens=5)
 class FakeChatModel:
     """Returns the scripted replies in order, raising any that are errors.
 
+    A step can also be an async function, which is awaited for its reply.
+
     `requests` keeps what each call was given, so tests can check the conversation.
     """
 
     def __init__(
         self,
-        *script: ModelReply | LLMError,
+        *script: ModelReply | LLMError | Callable[[], Awaitable[ModelReply]],
         provider: str = "fake",
         model: str = "fake-model",
         check_error: LLMError | None = None,
@@ -46,7 +48,7 @@ class FakeChatModel:
         step = self._script.pop(0)
         if isinstance(step, LLMError):
             raise step
-        return step
+        return step if isinstance(step, ModelReply) else await step()
 
     async def check(self) -> None:
         self.checks += 1

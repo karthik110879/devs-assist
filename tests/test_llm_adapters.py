@@ -111,6 +111,28 @@ def test_parallel_tool_calls_are_replayed_unchanged(sample: ProviderSample) -> N
         assert [item["is_error"] for item in sent] == [False, True]
 
 
+def test_a_note_follows_the_tool_results(sample: ProviderSample) -> None:
+    reply, _ = _ask(sample, (200, sample.tool_calls, {}))
+    results = ToolResultsMessage(
+        (ToolResult("a", "search", "found"), ToolResult("b", "read", "text")), note="One left"
+    )
+    _, network = _ask(
+        sample, (200, sample.text, {}), messages=[*QUESTION, reply.message, results]
+    )
+
+    body = network.bodies[0]
+    if sample is ANTHROPIC:
+        assert len(body["messages"]) == 3
+        *sent, note = body["messages"][2]["content"]
+        assert note == {"type": "text", "text": "One left"}
+    else:
+        *sent, note = body["input"][-3:]
+        assert "One left" in str(note)
+        assert note.get("role") == "user" or note["type"] == "user_input"
+    assert len(sent) == 2
+    assert all("One left" not in str(item) for item in sent)
+
+
 def test_truncated_and_blocked_replies(sample: ProviderSample) -> None:
     truncated, _ = _ask(sample, (200, sample.truncated, {}))
     blocked, _ = _ask(sample, (200, sample.blocked, {}))

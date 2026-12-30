@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_llm import FakeChatModel, tool_reply
 from retrieval_world import World, fixture_files
 
 from app.connectors.llm.base import ToolCall
 from app.connectors.neo4j import Neo4jConnector
 from app.core.config import Settings
+from app.engine.agent import Draft, Investigation
 from app.engine.graph.nodes import delete_repo_graph
 from app.engine.graph.schema import ensure_schema
 from app.engine.retrieval import index
@@ -139,6 +141,27 @@ def test_tools_show_the_same_text(runner: Callable, tool: str, arguments: dict) 
     real, fake = runner(_check)
     assert not real.result.is_error
     assert real == fake
+
+
+def test_an_investigation_runs_the_same(runner: Callable) -> None:
+    async def _check(world: World, repo: PinnedRepo) -> Any:
+        model = FakeChatModel(
+            tool_reply(
+                ("find_references", {"symbol": "Job"}),
+                ("explore_graph", {"symbols": [ROUTES], "hops": 2}),
+            ),
+            tool_reply(
+                ("submit_answer", {"kind": "answer", "answer": "Done", "confidence": "high"})
+            ),
+        )
+        investigation = Investigation("How is a job created?", world.toolbox(repo), model)
+        ending = await investigation.run()
+        assert isinstance(ending, Draft) and ending.stop_reason == "answered"
+        assert not any(item.is_error for item in model.requests[-1][1][-1].results)
+        return [step.tool for step in investigation.steps]
+
+    real, fake = runner(_check)
+    assert real[-2:] == fake[-2:] and set(real) == set(fake)
 
 
 def test_overview_agrees(runner: Callable) -> None:

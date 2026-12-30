@@ -139,6 +139,8 @@ class GeminiModel:
                     }
                     for result in message.results
                 )
+                if message.note:
+                    steps.append(_text_step("user_input", message.note))
             elif message.provider == self.provider and message.raw:
                 steps.extend(message.raw)
             elif text := carried_text(message, self.provider):

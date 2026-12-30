@@ -11,6 +11,7 @@ from retrieval_world import World, fixture_files
 
 from app.connectors.llm.base import ToolCall, UserMessage
 from app.engine.agent import Toolbox, ToolOutcome, tools
+from app.engine.agent.arguments import SCHEMA_KEYWORDS
 from app.engine.agent.evidence import EvidenceRegistry
 from app.engine.embed.errors import EmbeddingModelError
 from app.engine.retrieval.errors import RetrievalTimeout
@@ -372,7 +373,7 @@ def test_repo_text_cannot_start_a_line() -> None:
 @pytest.mark.parametrize("build", [lambda: _toolbox(RAILS), _two_repos])
 def test_schemas_use_only_portable_keywords(build: Any) -> None:
     def check(schema: dict[str, Any]) -> None:
-        assert set(schema) <= tools._SCHEMA_KEYWORDS
+        assert set(schema) <= SCHEMA_KEYWORDS
         assert schema["type"] in {"object", "array", "string", "integer", "boolean"}
         for item in schema.get("properties", {}).values():
             assert item["description"]

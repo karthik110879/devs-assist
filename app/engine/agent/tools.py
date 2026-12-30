@@ -12,16 +12,23 @@ from neo4j import AsyncDriver
 from pydantic import (
     BaseModel,
     BeforeValidator,
-    ConfigDict,
     Field,
     StringConstraints,
-    ValidationError,
     create_model,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 
 from app.connectors.llm.base import Tool, ToolCall, ToolResult
+from app.engine.agent.arguments import (
+    Arguments,
+    Name,
+    Names,
+    ToolInputError,
+    as_list,
+    portable_schema,
+    read_call,
+)
 from app.engine.agent.evidence import EvidenceRegistry
 from app.engine.agent.render import (
     Page,
@@ -93,37 +100,11 @@ SYMBOL_MATCHES = 20
 REFERENCES = 50
 
 _ALIAS_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
-# What the JSON Schemas may contain. Every provider accepts these, and the rest is checked here.
-_SCHEMA_KEYWORDS = frozenset(
-    {
-        "additionalProperties",
-        "description",
-        "enum",
-        "items",
-        "maximum",
-        "minimum",
-        "properties",
-        "required",
-        "type",
-    }
-)
-
-
-class ToolInputError(Exception):
-    """The call cannot work as written. The message tells the model what to change."""
-
-
-def _as_list(value: object) -> object:
-    return [value] if isinstance(value, str) else value
-
-
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-Names = Annotated[list[Name], BeforeValidator(_as_list)]
 NoteLines = Annotated[
-    list[Annotated[str, StringConstraints(max_length=MAX_NOTE_CHARS)]], BeforeValidator(_as_list)
+    list[Annotated[str, StringConstraints(max_length=MAX_NOTE_CHARS)]], BeforeValidator(as_list)
 ]
-Kinds = Annotated[list[Literal[SYMBOL_LABELS]], BeforeValidator(_as_list)]
-Edges = Annotated[list[Literal[EDGE_KINDS]], BeforeValidator(_as_list)]
+Kinds = Annotated[list[Literal[SYMBOL_LABELS]], BeforeValidator(as_list)]
+Edges = Annotated[list[Literal[EDGE_KINDS]], BeforeValidator(as_list)]
 OptionalName = Name | SkipJsonSchema[None]
 Line = Annotated[int, Field(ge=1)]
 OptionalLine = Line | SkipJsonSchema[None]
@@ -136,30 +117,26 @@ _KINDS = (
 _SYMBOL = "path/to/file.rb::Class.method, Class.method, or a bare name if only one symbol has it"
 
 
-class _Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class RepoOverviewArguments(_Arguments):
+class RepoOverviewArguments(Arguments):
     directory: OptionalName = Field(
         default=None, description="Describe only this directory. Leave out for the whole repo."
     )
 
 
-class ListFilesArguments(_Arguments):
+class ListFilesArguments(Arguments):
     pattern: OptionalName = Field(default=None, description=_PATH)
     offset: int = Field(
         default=0, ge=0, description="Skip this many files. Use the value a cut result gives you."
     )
 
 
-class SearchCodeArguments(_Arguments):
+class SearchCodeArguments(Arguments):
     query: Name = Field(description="What to find, in plain words, code names, or both")
     path: OptionalName = Field(default=None, description=_PATH)
     kinds: Kinds = Field(default=[], description=_KINDS)
 
 
-class GrepCodeArguments(_Arguments):
+class GrepCodeArguments(Arguments):
     pattern: Annotated[str, StringConstraints(min_length=1, max_length=MAX_PATTERN_CHARS)] = Field(
         description="Text to find. It is matched literally unless is_regex is true."
     )
@@ -168,12 +145,12 @@ class GrepCodeArguments(_Arguments):
     path: OptionalName = Field(default=None, description=_PATH)
 
 
-class FindSymbolArguments(_Arguments):
+class FindSymbolArguments(Arguments):
     name: Name = Field(description="Class.method, path/to/file.rb::Class.method, or a bare name")
     kinds: Kinds = Field(default=[], description=_KINDS)
 
 
-class ReadCodeArguments(_Arguments):
+class ReadCodeArguments(Arguments):
     symbols: Names = Field(
         default=[],
         max_length=MAX_READ_SYMBOLS,
@@ -199,7 +176,7 @@ class ReadCodeArguments(_Arguments):
         return self
 
 
-class ExploreGraphArguments(_Arguments):
+class ExploreGraphArguments(Arguments):
     symbols: Names = Field(
         min_length=1,
         max_length=MAX_START_SYMBOLS,
@@ -231,11 +208,11 @@ class ExploreGraphArguments(_Arguments):
         return self
 
 
-class FindReferencesArguments(_Arguments):
+class FindReferencesArguments(Arguments):
     symbol: Name = Field(description=_SYMBOL)
 
 
-class UpdateNotesArguments(_Arguments):
+class UpdateNotesArguments(Arguments):
     todo: NoteLines = Field(
         max_length=MAX_NOTES,
         description=f"What is still open, up to {MAX_NOTES} short items. May be empty.",
@@ -263,6 +240,8 @@ class ToolOutcome:
     summary: str
     repeated: bool = False
     new_evidence: int = 0
+    evidence_ids: tuple[str, ...] = ()
+    """Every id in the text, new or not, in the order shown."""
 
 
 Handler = Callable[[Page, tuple[PinnedRepo, ...], Any], Awaitable[str]]
@@ -294,6 +273,9 @@ class Toolbox:
         self.evidence = EvidenceRegistry()
         self.notes = Notes()
         self._repos = {alias: repo for alias, repo in zip(_aliases(repos), repos, strict=True)}
+        self.aliases: Mapping[PinnedRepo, str] = {
+            repo: alias for alias, repo in self._repos.items()
+        }
         self._reader = reader
         self._pool = pool
         self._driver = driver
@@ -308,6 +290,10 @@ class Toolbox:
     @property
     def definitions(self) -> list[Tool]:
         return [spec.definition for spec in self._specs.values()]
+
+    def forget_results(self) -> None:
+        """Let calls run again, for when the model no longer has the earlier results."""
+        self._saved.clear()
 
     async def run(self, call: ToolCall) -> ToolOutcome:
         """Answer one call. Only cancellation is raised; every failure becomes a result."""
@@ -332,9 +318,8 @@ class Toolbox:
         self, call: ToolCall, spec: _ToolSpec, arguments: BaseModel
     ) -> tuple[ToolOutcome, bool]:
         """Run the tool. The second value says whether the same call would end the same way."""
-        aliases = {repo: alias for alias, repo in self._repos.items()}
         assert spec.handler is not None
-        page = Page(self.evidence, spec.limit, aliases)
+        page = Page(self.evidence, spec.limit, self.aliases)
         alias = getattr(arguments, "repo", None)
         repos = tuple(self._repos.values()) if alias is None else (self._repos[alias],)
         if alias is not None:
@@ -356,20 +341,16 @@ class Toolbox:
             return _failed(call, "This tool is temporarily unavailable. Try another one."), False
         result = ToolResult(call.id, call.name, page.text)
         summary = clip(safe_name(summary), SUMMARY_CHARS)
-        return ToolOutcome(result, summary, new_evidence=page.new_evidence), True
+        outcome = ToolOutcome(
+            result, summary, new_evidence=page.new_evidence, evidence_ids=tuple(page.cited)
+        )
+        return outcome, True
 
     def _read_call(self, call: ToolCall) -> tuple[_ToolSpec, BaseModel]:
         spec = self._specs.get(call.name)
         if spec is None:
             raise ToolInputError(f"There is no such tool. Use one of: {', '.join(self._specs)}")
-        if call.error is not None:
-            raise ToolInputError(call.error)
-        # Models often send null for an argument they mean to leave out.
-        given = {key: value for key, value in call.arguments.items() if value is not None}
-        try:
-            return spec, spec.arguments.model_validate(given)
-        except ValidationError as error:
-            raise ToolInputError(_explain(error, spec.arguments)) from None
+        return spec, read_call(call, spec.arguments)
 
     def _build_specs(self) -> list[_ToolSpec]:
         return [
@@ -476,7 +457,7 @@ class Toolbox:
             default = ... if repo == "required" else None
             field = (choice, Field(default, description=described))
             arguments = create_model(arguments.__name__, __base__=arguments, repo=field)
-        definition = Tool(name, description, _schema(arguments.model_json_schema()))
+        definition = Tool(name, description, portable_schema(arguments))
         return _ToolSpec(definition, arguments, handler, limit)
 
     async def _repo_overview(
@@ -751,32 +732,6 @@ def _aliases(repos: Sequence[PinnedRepo]) -> list[str]:
     if len({name.lower() for name in names}) == len(names):
         return names
     return [f"{name}-{number}" for number, name in enumerate(names, start=1)]
-
-
-def _schema(schema: Mapping[str, Any]) -> dict[str, Any]:
-    kept = {key: value for key, value in schema.items() if key in _SCHEMA_KEYWORDS}
-    if "properties" in kept:
-        kept["properties"] = {name: _schema(item) for name, item in kept["properties"].items()}
-    if "items" in kept:
-        kept["items"] = _schema(kept["items"])
-    return kept
-
-
-def _explain(error: ValidationError, arguments: type[BaseModel]) -> str:
-    fields = arguments.model_fields
-    problems: dict[str, None] = {}
-    for item in error.errors(include_url=False, include_input=False, include_context=False):
-        # Optional arguments also report that the value is not None, which helps nobody.
-        if item["type"] == "none_required":
-            continue
-        place = ".".join(str(part) for part in item["loc"] if part in fields or part in range(1000))
-        if item["type"] == "extra_forbidden":
-            name = clip(safe_name(item["loc"][0]), 50)
-            problems[f"{name} is not an argument here; use {', '.join(fields)}"] = None
-        else:
-            message = item["msg"].removeprefix("Value error, ")
-            problems[f"{place}: {message}" if place else message] = None
-    return "; ".join(list(problems)[:5])
 
 
 def _failed(call: ToolCall, message: str) -> ToolOutcome:

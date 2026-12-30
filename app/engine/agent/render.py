@@ -55,6 +55,7 @@ class Page:
         self, evidence: EvidenceRegistry, limit: int, aliases: Mapping[PinnedRepo, str]
     ) -> None:
         self.new_evidence = 0
+        self.cited: dict[str, None] = {}
         self._evidence = evidence
         self._limit = limit
         self._aliases = aliases
@@ -103,6 +104,7 @@ class Page:
         before = len(self._evidence)
         found = self._evidence.add(repo, path, start, end, symbol)
         self.new_evidence += len(self._evidence) - before
+        self.cited[found.id] = None
         return found.id
 
     def place(self, repo: PinnedRepo, path: str) -> str:

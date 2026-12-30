@@ -58,6 +58,8 @@ class ToolResultsMessage:
     """Every result for one assistant turn. Providers reject a turn answered in parts."""
 
     results: tuple[ToolResult, ...]
+    note: str = ""
+    """Our own words to the model, sent after the results. Results hold untrusted text."""
 
 
 Message = UserMessage | AssistantMessage | ToolResultsMessage
@@ -81,6 +83,8 @@ class ModelReply:
     message: AssistantMessage
     usage: Usage
     finish_reason: FinishReason
+    attempts: int = 1
+    """How many requests this reply took, counting retries."""
 
 
 class ChatModel(Protocol):

@@ -147,6 +147,7 @@ def test_retries_grow_and_every_attempt_counts() -> None:
     reply = asyncio.run(_ask(_limited(adapter, clock, pool, per_day=20)))
 
     assert reply.message.text == "ok"
+    assert reply.attempts == 3
     assert clock.waits == [2.0, 20.0]
     assert list(pool.llm_usage.values()) == [3]
 

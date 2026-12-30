@@ -6,6 +6,7 @@ import random
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 
 import asyncpg
 from asyncpg import Pool
@@ -86,7 +87,8 @@ class LimitedModel:
         while True:
             await self._admit()
             try:
-                return await self._adapter.complete(system, messages, tools)
+                reply = await self._adapter.complete(system, messages, tools)
+                return replace(reply, attempts=attempt)
             except LLMQuotaExhausted as error:
                 if error.daily and self._per_day:
                     await self._mark_exhausted()

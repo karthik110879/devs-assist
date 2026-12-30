@@ -124,6 +124,8 @@ class OpenAIModel:
                     }
                     for result in message.results
                 )
+                if message.note:
+                    items.append({"role": "user", "content": message.note})
             elif message.provider == self.provider and message.raw:
                 items.extend(message.raw)
             elif text := carried_text(message, self.provider):
