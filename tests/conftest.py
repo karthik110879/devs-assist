@@ -1,11 +1,14 @@
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fake_neo4j import FakeNeo4jDriver
+from fake_postgres import FakePostgresPool
 from fakes import FakeConnector
 from fastapi.testclient import TestClient
 
-from app.api.deps import get_registry
+from app.api.deps import get_neo4j, get_postgres, get_registry
 from app.connectors.registry import ConnectorRegistry
 from app.core.config import get_settings
 from app.main import create_app
@@ -21,6 +24,14 @@ _OPTIONAL_ENV = (
     "POSTGRES_DB",
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_DIMENSIONS",
+    "GIT_CLONE_TIMEOUT_SECONDS",
+    "GIT_CLONE_MAX_BYTES",
+    "INGEST_WORKSPACE_DIR",
+    "INGEST_KEEP_WORKSPACE",
+    "INGEST_FILE_MAX_BYTES",
+    "INGEST_CHUNK_MAX_CHARS",
 )
 
 
@@ -58,3 +69,25 @@ def ready_ok_client() -> Iterator[TestClient]:
 @pytest.fixture
 def ready_fail_client() -> Iterator[TestClient]:
     yield from _client_for(FakeConnector(ok=False))
+
+
+@pytest.fixture
+def ingest_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    async def _skip_pipeline(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "app.modules.ingest.router.run_ingest_pipeline",
+        _skip_pipeline,
+    )
+    app = create_app()
+    pool = FakePostgresPool()
+    driver = FakeNeo4jDriver()
+    app.dependency_overrides[get_postgres] = lambda: SimpleNamespace(pool=pool)
+    app.dependency_overrides[get_neo4j] = lambda: SimpleNamespace(
+        driver=driver, database="neo4j"
+    )
+    with TestClient(app) as client:
+        client.pool = pool
+        client.driver = driver
+        yield client

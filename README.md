@@ -2,6 +2,8 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
+Ingest is implemented. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, write the graph, and embed chunks in the background. A successful repo is `ready` only after vectors are stored. The pipeline then sets the job to `ready`, `partial`, or `failed`. Neo4j must be configured for graph write and embedding. Re-ingest of the same `(git_url, branch)` reuses `repo_id` and replaces the graph. Overlapping ingest and delete of a running repo return `409`. `DELETE` removes Neo4j nodes, Postgres rows, and leftover workspaces.
+
 ## Architecture
 
 - `app/core/` — settings, logging, and error responses
@@ -9,9 +11,10 @@ Foundation for a service that will later index git repositories into Neo4j and a
 - `app/modules/` — one folder per HTTP feature (`router`, `service`, `schemas`)
 - `app/api/router.py` — mounts module routers under `/api/v1`
 
-Shared git, indexing, retrieval, and agent code will live in `app/engine/`. That folder is not created yet. When it is added:
+Shared git, indexing, retrieval, and agent code lives in `app/engine/`. Catalog and job helpers are in `app/engine/store/`. Graph schema, scoped `repo_id` helpers, and the graph writer are in `app/engine/graph/`. Clone helpers are in `app/engine/git/`. The file walk and noise filter are in `app/engine/filter/`. Tree-sitter parse lives in `app/engine/parse/`. Relationship resolution lives in `app/engine/resolve/`. Chunking lives in `app/engine/chunk/`. Embeddings live in `app/engine/embed/`.
 
 - Dependencies go one way: `modules` → `engine` → `connectors` → `core`
+- Ingest HTTP lives in `app/modules/ingest/` and calls `app/engine/`
 - Modules never import each other
 - `engine` must not import FastAPI and receives connectors as arguments so background workers can reuse it
 - Routes get connectors through FastAPI dependencies, never global instances
@@ -20,9 +23,57 @@ Adding a service means one new file in `app/connectors/` plus one `register` lin
 
 The display name comes from `APP_NAME` in settings (`app_name`, default `devs-assist`) and is used for the API title, logs, and health responses.
 
+## Ingest contract (frozen)
+
+This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo tokens, and the query API come later. Query depends on ingest reaching `ready`.
+
+### Endpoints
+
+- `POST /api/v1/ingest` — body `{ "repos": [ { "git_url", "branch?", "name?" } ] }`, 1–2 repos, returns `202` `{ "job_id", "status": "queued" }`
+- `GET /api/v1/ingest/{job_id}` — job status, per-repo stage, counts, error
+- `GET /api/v1/repos` — catalog
+- `GET /api/v1/repos/{repo_id}` — one repo
+- `DELETE /api/v1/repos/{repo_id}` — Neo4j nodes, Postgres catalog and file rows, and leftover workspace files for that `repo_id`. Returns `409` while the repo is `queued` or running. If Neo4j is configured and graph delete fails, returns `503` and keeps the Postgres row.
+
+These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, splits the code into chunks, writes the graph, and embeds each chunk. A successful repo is `ready`. After the pipeline, job status is `ready` if every repo succeeded, `partial` if some failed, and `failed` if all failed. If Neo4j is not configured, `POST /ingest` still returns `202`, and that repo fails at graph write or embedding with `Neo4j is not configured`.
+
+Rules:
+
+- HTTPS only; reject `file://`, localhost, private IPs, and credentials in the URL
+- `branch` optional (default branch); `name` optional (from the repo path)
+- Same `(git_url, branch)` re-ingest reuses `repo_id`, replaces that repo’s graph, and updates SHA and timestamps. A second ingest is rejected with `409` while that repo is `queued` or running
+- One repo failing does not cancel the other
+- Languages: Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles; other extensions are skipped and counted
+- No cross-repo edges
+- Errors keep the existing `{"error": {"code", "message", "request_id"}}` shape
+
+### Pipeline
+
+`POST /api/v1/ingest` creates a Postgres job and returns immediately. A background clone, filter, parse, resolve, chunk, graph write, and embed then run per repo. Re-POST of a `ready` or `failed` repo reuses that `repo_id` and replaces its graph.
+
+1. Clone into `data/workspaces/{job_id}/{repo_id}/`
+2. Drop noise and record kept files
+3. Tree-sitter parse into an in-memory File, Class, Function, and Method model, with raw imports and call sites
+4. Resolve in-repo relationships
+5. Chunk
+6. Write the Neo4j graph
+7. Embed `CodeChunk` nodes into Neo4j
+
+Per-repo stages: `queued` → `cloning` → `filtering` → `parsing` → `resolving` → `chunking` → `writing_graph` → `embedding` → `ready` | `failed`
+
+Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail. A repo is `ready` only after embeddings are stored.
+
+### Storage split
+
+- **Postgres**: `repositories`, `ingest_jobs`, `ingest_job_repos`, `repo_files`. Unique `(git_url, branch)`. Tables are created on startup when Postgres is connected.
+- **Neo4j**: `Repo`, `File`, `Class`, `Function`, `Method`, `ExternalModule`, `CodeChunk`. Every node has `repo_id`. Node ids are `repo_id` plus path or qualified name, never name-only. Relationships: `CONTAINS`, `DEFINES`, `CALLS`, `IMPORTS`, `INHERITS`, and chunk links. Vectors live on `CodeChunk.embedding` with a Neo4j vector index. Schema is applied on startup when Neo4j is connected. The default embedding model is `sentence-transformers/all-MiniLM-L6-v2` with 384 dimensions. Drop the `code_chunk_embedding` vector index before changing `EMBEDDING_DIMENSIONS`. No separate vector database.
+- **Disk**: clone workspace under `data/workspaces/{job_id}/{repo_id}/`. `data/` is gitignored. Clone uses the system `git` CLI. The filter keeps first-party Rails, Angular, React, and Python source, honors `.gitignore`, and skips dependency, build, log, generated, minified, lock, binary, and oversized files. Walk counts (`seen`, `kept`, `skipped`) are stored on the job-repo row. Parse adds `parsed`, `parse_skipped`, `symbols`, `imports`, and `calls`. HTML and ERB keep a File symbol and also extract embedded script or Ruby. CSS and SCSS keep a File symbol only. Resolve adds `defines`, `imports_resolved`, `imports_external`, `inherits`, `calls_resolved`, and `calls_unresolved`. A `CALLS` edge is `exact` when the name, import, or class identifies the target, and `heuristic` when only a unique name matches. Builtin calls are dropped, and unresolved calls are counted without a target. Parse also records JavaScript and TypeScript arrow functions, function expressions, class fields, `memo`/`forwardRef` components, and abstract classes. Chunking adds `chunks`, `function_chunks`, `class_chunks`, and `module_chunks`. Each function or method is a chunk, a class keeps a chunk when its body has more than methods, and the remaining file text becomes module chunks. Decorators and the comments directly above a symbol stay with that chunk. `INGEST_CHUNK_MAX_CHARS` (default 800) splits a longer chunk, and later pieces of a function or class repeat its first line. A chunk id is the repo id, the owner name, the line range, and an ordinal. Graph write deletes that repo’s existing nodes in batches, then merges Repo, File, Class, Function, Method, ExternalModule, and CodeChunk nodes on those ids. Source text is stored only on `CodeChunk`. Graph write adds `nodes_written` and `relationships_written`. Embedding writes a vector on each `CodeChunk`, adds `embeddings_written`, and marks the repo `ready`. The first embed may download `EMBEDDING_MODEL`.
+
+See `ticket_file.md` for the ingest tickets. Work lands on `feature/repo-ingestion`.
+
 ## Setup and run
 
-Python 3.12 or newer is required. Do not commit `.env`. It is gitignored. Share credentials with teammates separately.
+Python 3.12 or newer is required. `git` must be on `PATH` for ingest clones. Do not commit `.env`. It is gitignored. Share credentials with teammates separately.
 
 ### 1. Get the code
 
@@ -62,7 +113,7 @@ python -m pip install --upgrade pip
 pip install -r requirements-dev.txt
 ```
 
-Use `requirements.txt` if you only need to run the app. `requirements-dev.txt` also installs pytest and ruff.
+Use `requirements.txt` if you only need to run the app. `requirements-dev.txt` also installs pytest and ruff. Tree-sitter grammars load on the first parse and are cached locally after that. `sentence-transformers` is included so ingest can embed chunks. The first embedding run downloads the model named by `EMBEDDING_MODEL`.
 
 ### 4. Create `.env`
 
@@ -103,9 +154,11 @@ Use the values from your Aura credentials file. Username and database may be `ne
 
 All Neo4j fields except `NEO4J_DATABASE` can stay blank if you are not using AuraDB yet. If URI, username, or password is blank, the app treats Neo4j as not configured.
 
+When Neo4j is connected, startup creates uniqueness constraints on node `id`, `repo_id` indexes, and a cosine vector index on `CodeChunk.embedding`. Graph helpers need a live driver and raise a clear error if Neo4j is not configured.
+
 ### 6. Optional: connect Postgres
 
-Postgres is for relational app data such as repositories, jobs, users, and other tables. Table modeling and migrations can be added separately. This step only connects the app to a Postgres server.
+Postgres stores the ingest catalog and jobs: `repositories`, `ingest_jobs`, `ingest_job_repos`, and `repo_files`. When Postgres is connected, the app creates those tables on startup. Ingest helpers need a live pool and raise a clear error if Postgres is not configured.
 
 1. Install and start Postgres locally, or use a hosted Postgres instance.
 2. Create a database and user for this project.
@@ -120,6 +173,19 @@ POSTGRES_PASSWORD=your-password
 ```
 
 Leave `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` blank if you are not using Postgres yet. The app treats Postgres as not configured in that case.
+
+Clone settings, with defaults:
+
+```env
+GIT_CLONE_TIMEOUT_SECONDS=60
+GIT_CLONE_MAX_BYTES=104857600
+INGEST_WORKSPACE_DIR=data/workspaces
+INGEST_KEEP_WORKSPACE=false
+INGEST_FILE_MAX_BYTES=1048576
+INGEST_CHUNK_MAX_CHARS=800
+```
+
+A failed clone deletes that repo workspace unless `INGEST_KEEP_WORKSPACE=true`. A successful clone is kept for later pipeline stages. Files larger than `INGEST_FILE_MAX_BYTES` are skipped during the walk. Chunks longer than `INGEST_CHUNK_MAX_CHARS` are split.
 
 ### 7. Start the server
 
@@ -136,7 +202,7 @@ Uvicorn running on http://127.0.0.1:8000
 Application startup complete.
 ```
 
-If Neo4j is configured, the log should also include `Neo4j driver created`. If Postgres is configured, the log should include `Postgres pool created`. Leave this terminal open while you use the API.
+If Neo4j is configured, the log should also include `Neo4j driver created` and `Neo4j schema ready`. If Postgres is configured, the log should include `Postgres pool created` and `Postgres schema ready`. Leave this terminal open while you use the API.
 
 If port 8000 is already in use, stop the other uvicorn process with `Ctrl+C`, then start again.
 
@@ -191,7 +257,9 @@ pytest
 ruff check
 ```
 
-Health tests use a fake connector. They do not need a real database.
+Health tests use a fake connector. They do not need a real database. Default `pytest` uses fake Postgres, Neo4j, and embedder fixtures. Live ingest is optional and needs configured Neo4j and Postgres; it is not part of the default test run.
+
+The ingest fixture at `tests/fixtures/ingest_repo/` proves one real cross-file `CALLS` edge and that `node_modules` is skipped.
 
 ## Add a connector
 
@@ -203,7 +271,7 @@ Health tests use a fake connector. They do not need a real database.
 registry.register(MyConnector(settings))
 ```
 
-The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` in `app/api/deps.py`.
+The registry starts the connector at app startup, closes it at shutdown, and includes it in `/api/v1/health/ready`. Routes can take the Postgres pool through `get_postgres` or the Neo4j driver through `get_neo4j` in `app/api/deps.py`.
 
 ## Add a module
 
@@ -216,4 +284,4 @@ from app.modules.<feature>.router import router as feature_router
 api_router.include_router(feature_router)
 ```
 
-Keep shared non-HTTP logic out of modules. Once `app/engine/` exists, modules call engine functions and pass connectors obtained from FastAPI dependencies.
+Keep shared non-HTTP logic out of modules. Modules call engine functions and pass connectors obtained from FastAPI dependencies.

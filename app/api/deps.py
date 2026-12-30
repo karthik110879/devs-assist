@@ -2,6 +2,7 @@ from typing import cast
 
 from fastapi import Request
 
+from app.connectors.neo4j import Neo4jConnector
 from app.connectors.postgres import PostgresConnector
 from app.connectors.registry import ConnectorRegistry
 
@@ -12,3 +13,7 @@ def get_registry(request: Request) -> ConnectorRegistry:
 
 def get_postgres(request: Request) -> PostgresConnector:
     return cast(PostgresConnector, get_registry(request).get("postgres"))
+
+
+def get_neo4j(request: Request) -> Neo4jConnector:
+    return cast(Neo4jConnector, get_registry(request).get("neo4j"))
