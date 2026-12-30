@@ -148,6 +148,7 @@ async def _run_answers(args: argparse.Namespace) -> str:
             modes=args.modes,
             questions=args.questions,
             limit=args.limit,
+            report_only=args.report_only,
         )
         grades_file = RESULTS_DIR / args.name / "grades.toml"
         if args.judge:
@@ -170,12 +171,14 @@ async def judge_answers(
 ) -> None:
     """Grade what has no grade yet, and save after each one. Grades by hand are never replaced."""
     grades = load_grades(path)
-    graded = {
-        (row.task.question.id, row.task.mode) for row in score_rows(results, grades) if row.grade
-    }
+    rows = score_rows(results, grades)
+    graded = {(row.task.question.id, row.task.mode) for row in rows if row.grade}
     for task in results.tasks:
         key, record = (task.question.id, task.mode), results.records.get(task.name)
         if record is None or key in graded:
+            continue
+        if key in grades and grades[key].by == "hand":
+            print(f"The hand grade of {task.name} is outdated. Grade it again.", file=sys.stderr)
             continue
         if await requests_left() == 0:
             print("Not all answers are graded: no request is left today.", file=sys.stderr)
@@ -218,7 +221,11 @@ def _parser() -> argparse.ArgumentParser:
     answers.add_argument("--modes", nargs="+", choices=ANSWER_MODES, default=list(ANSWER_MODES))
     answers.add_argument("--questions", nargs="+", default=[], help="only these question ids")
     answers.add_argument("--limit", type=_count, help="ask at most this many this time")
-    answers.add_argument("--judge", action="store_true", help="grade answers, one request each")
+    after = answers.add_mutually_exclusive_group()
+    after.add_argument("--judge", action="store_true", help="grade answers, one request each")
+    after.add_argument(
+        "--report-only", action="store_true", help="report what is saved, and ask nothing"
+    )
     return parser
 
 

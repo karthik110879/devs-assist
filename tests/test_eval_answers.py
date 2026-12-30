@@ -468,6 +468,21 @@ def test_the_judge_fills_only_what_is_missing(lab: Lab, tmp_path: Path) -> None:
     assert grades["job-2", AGENT].by == "judge"
 
 
+@pytest.mark.parametrize(("by", "asked"), [("hand", 0), ("draft", 1), ("judge", 1)])
+def test_an_outdated_hand_grade_is_kept(
+    lab: Lab, tmp_path: Path, capsys: pytest.CaptureFixture[str], by: Any, asked: int
+) -> None:
+    results = lab.run(SUBMIT, limit=1)
+    path = tmp_path / "grades.toml"
+    old = AnswerGrade("job-1", AGENT, "earlier", by, (FactGrade("covered", "It said so"),))
+    save_grades(path, {("job-1", AGENT): old})
+
+    assert len(_judge_all(results, path, 5, _verdicts(1)).requests) == asked
+    assert (load_grades(path)["job-1", AGENT] == old) is (by == "hand")
+    assert ("job-1.agent is outdated" in capsys.readouterr().err) is (by == "hand")
+    assert "| outdated |" in lab.report(results, old)
+
+
 # --- The report ---
 
 
@@ -539,6 +554,22 @@ def test_an_empty_run_still_has_a_report(lab: Lab) -> None:
     assert _statuses(report) == ["not measured"] * 5
 
 
+def test_a_report_alone_asks_nothing(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = lab.run(SUBMIT, limit=1)
+    monkeypatch.setattr(answers.prompts, "PLANNING_GUIDE", "Plan better.")
+    again = lab.run(report_only=True, model="other-model", search={"embedder": None})
+
+    assert lab.model.requests == []
+    assert (again.records, again.setup, again.stopped) == (first.records, first.setup, None)
+    assert "The agent answered 1 of 2 questions" in lab.report(again)
+
+
+def test_a_report_needs_a_saved_run(lab: Lab) -> None:
+    with pytest.raises(EvalError, match="no saved run other"):
+        lab.run(name="other", report_only=True)
+    assert not (lab.folder / "other").exists()
+
+
 # --- Options ---
 
 
@@ -550,6 +581,7 @@ def test_an_empty_run_still_has_a_report(lab: Lab) -> None:
         ["--answers", "--limit", "0"],
         ["--answers", "--name", "../other"],
         ["--answers", "--modes", "magic"],
+        ["--answers", "--judge", "--report-only"],
     ],
 )
 def test_wrong_options_are_rejected(arguments: list[str]) -> None:

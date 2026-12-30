@@ -23,6 +23,8 @@ class Row:
     record: dict[str, Any]
     score: AnswerScore
     grade: AnswerGrade | None
+    is_outdated: bool
+    """There is a grade, but of an earlier answer."""
 
     @property
     def usage(self) -> dict[str, Any]:
@@ -39,14 +41,15 @@ def score_rows(results: RunResults, grades: Mapping[tuple[str, str], AnswerGrade
         files = results.files[task.dataset.name]
         found = record["result"]
         grade = grades.get((task.question.id, task.mode))
-        if grade is not None and grade.answer != answer_id(found["answer"]):
+        is_outdated = grade is not None and grade.answer != answer_id(found["answer"])
+        if is_outdated:
             grade = None
         if grade is not None and len(grade.facts) != len(task.question.facts):
             raise EvalError(f"The grade of {task.name} must have {len(task.question.facts)} facts")
         score = score_answer(
             task.question, found, files.line_counts, files.paths, task.dataset.repo.commit
         )
-        rows.append(Row(task, record, score, grade))
+        rows.append(Row(task, record, score, grade, is_outdated))
     return rows
 
 
@@ -237,7 +240,7 @@ def _by_question(rows: Sequence[Row]) -> list[str]:
                 row.task.mode,
                 f"{result['kind']}, {result['usage']['stop_reason']}",
                 result["confidence"] or "–",
-                f"{grade.covered} of {len(grade.facts)}" if grade else "not graded",
+                _facts(row),
                 str(grade.contradicted) if grade else "–",
                 _percent(score.fact_lines),
                 _percent(score.files),
@@ -250,6 +253,12 @@ def _by_question(rows: Sequence[Row]) -> list[str]:
             ]
         )
     return table(header, found)
+
+
+def _facts(row: Row) -> str:
+    if row.grade:
+        return f"{row.grade.covered} of {len(row.grade.facts)}"
+    return "outdated" if row.is_outdated else "not graded"
 
 
 def _setup(results: RunResults, rows: Sequence[Row], datasets: Sequence[Dataset]) -> list[str]:

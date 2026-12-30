@@ -469,7 +469,8 @@ This asks the configured model the same 30 questions and checks what it answers.
 ```bash
 python -m evals.run --answers --name first --questions fastapi-locate-1 --modes agent one-shot
 python -m evals.run --answers --name first --limit 5
-python -m evals.run --answers --name first --judge --output path/to/report.md
+python -m evals.run --answers --name first --judge
+python -m evals.run --answers --name first --report-only --output path/to/report.md
 ```
 
 | Mode | What it does |
@@ -480,8 +481,9 @@ python -m evals.run --answers --name first --judge --output path/to/report.md
 
 - Each result is saved at once to `data/evals/<name>/`. Run the same command again to go on. Finished questions are not asked again, and failed ones are.
 - Before each question it checks that enough requests are left today. It stops at the first provider failure.
+- `--report-only` builds the report from the saved results and asks nothing. It also works after the model, limits, or prompts have changed.
 - `--limit` is the most questions to ask this time, counting each mode. A run with another model, other limits, or changed prompts needs a new `--name`.
-- Code checks the citations, the expected files, and paths that do not exist. Whether an answer covers the facts is a grade in `data/evals/<name>/grades.toml`, written by hand or with `--judge`, which takes one request per answer and never replaces a grade. A grade no longer counts once the answer changes.
+- Code checks the citations, the expected files, and paths that do not exist. Whether an answer covers the facts is a grade in `data/evals/<name>/grades.toml`, written by hand or with `--judge`, which takes one request per answer. A grade no longer counts once its answer changes. The judge then grades the new answer, but it never replaces a grade by hand. The report shows that one as outdated.
 - The full set in all three modes can take several hundred requests, so the free tier only allows a sample. The report then shows the values so far, but marks the targets as not measured.
 - Reports hold ids and numbers only. The saved results hold answers, which can quote code, so they stay in `data/`.
 

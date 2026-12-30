@@ -52,6 +52,7 @@ from evals.dataset import Dataset, Question
 from evals.pinned import EvalError, check_answers, pin_repo
 
 RESULTS_DIR = Path("data/evals")
+SETUP_FILE = "setup.json"
 AGENT, ONE_SHOT, NO_VECTORS = "agent", "one-shot", "no-vectors"
 MODES = (AGENT, ONE_SHOT, NO_VECTORS)
 WITHOUT_VECTORS = tuple(signal for signal in SIGNALS if signal != "vector")
@@ -117,7 +118,7 @@ class RunResults:
     files: dict[str, RepoFiles]
     """By dataset name."""
     stopped: str | None
-    """Why some tasks were not run, or None if all of them are finished."""
+    """Why the run ended early, or None if it did not."""
 
 
 @dataclass
@@ -205,9 +206,15 @@ class AnswerRun:
         modes: Sequence[str] = MODES,
         questions: Sequence[str] = (),
         limit: int | None = None,
+        report_only: bool = False,
     ) -> RunResults:
-        """Ask what is not finished yet. `limit` is the most tasks to run this time."""
+        """Ask what is not finished yet. `limit` is the most tasks to run this time.
+
+        With `report_only` nothing is asked, and the settings may have changed since the run.
+        """
         folder = self._directory / name
+        if report_only and not (folder / SETUP_FILE).exists():
+            raise EvalError(f"There is no saved run {name}")
         known = {question.id for dataset in datasets for question in dataset.questions}
         if unknown := sorted(set(questions) - known):
             raise EvalError(f"There is no question {', '.join(unknown)}")
@@ -226,12 +233,15 @@ class AnswerRun:
             tasks += [Task(dataset, repo, item, mode) for item in picked for mode in modes]
             files[dataset.name] = await self._files(repo)
 
-        setup = self._setup(tasks[0].repo)
-        _check_setup(folder, setup)
+        if report_only:
+            setup = _read_json(folder / SETUP_FILE)
+        else:
+            setup = self._setup(tasks[0].repo)
+            _check_setup(folder, setup)
         records = {
             task.name: record for task in tasks if (record := _read(folder, task.name)) is not None
         }
-        stopped = await self._ask_all(folder, tasks, records, limit)
+        stopped = None if report_only else await self._ask_all(folder, tasks, records, limit)
         finished = {key: item for key, item in records.items() if item["status"] == "completed"}
         return RunResults(setup, tuple(tasks), finished, files, stopped)
 
@@ -423,11 +433,11 @@ def _fingerprint(toolbox: Toolbox) -> str:
 
 
 def _check_setup(folder: Path, setup: dict[str, Any]) -> None:
-    path = folder / "setup.json"
+    path = folder / SETUP_FILE
     if not path.exists():
         _write(path, setup)
         return
-    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved = _read_json(path)
     changed = sorted(key for key in {*saved, *setup} if saved.get(key) != setup.get(key))
     if changed:
         raise EvalError(
@@ -438,7 +448,11 @@ def _check_setup(folder: Path, setup: dict[str, Any]) -> None:
 
 def _read(folder: Path, name: str) -> dict[str, Any] | None:
     path = folder / f"{name}.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return _read_json(path) if path.exists() else None
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _write(path: Path, data: dict[str, Any]) -> None:

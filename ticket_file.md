@@ -452,9 +452,6 @@ Retrieval, answering, and planning are now ticketed in `retrieval_ticket_file.md
 
 These remain after ingest is `ready`:
 
-- Hybrid vector + graph retrieval and `POST /api/v1/query`
-- Multi-repo query scoping and comparison
-- Prompting, citations, LLM answers
-- Demo UI and evaluation questions
-- Plan / implement / PR / QA test-case generation
+- Demo UI
+- Implementing plans, opening PRs, and generating QA test cases
 - Auth, webhooks, incremental indexing, compiler-grade call graphs, cross-repo linking
