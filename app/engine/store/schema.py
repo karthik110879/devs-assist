@@ -53,6 +53,17 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (repo_id, path)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS repo_sources (
+        repo_id UUID NOT NULL REFERENCES repositories(repo_id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('code', 'doc', 'config')),
+        language TEXT NOT NULL,
+        line_count INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        PRIMARY KEY (repo_id, path)
+    )
+    """,
 )
 
 

@@ -12,6 +12,7 @@ def test_schema_sql_creates_ingest_tables() -> None:
     assert "CREATE TABLE IF NOT EXISTS ingest_jobs" in sql
     assert "CREATE TABLE IF NOT EXISTS ingest_job_repos" in sql
     assert "CREATE TABLE IF NOT EXISTS repo_files" in sql
+    assert "CREATE TABLE IF NOT EXISTS repo_sources" in sql
     assert "UNIQUE (git_url, branch)" in sql
 
 

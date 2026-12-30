@@ -4,7 +4,7 @@ from neo4j import AsyncDriver
 
 from app.engine.chunk.model import ChunkResult
 from app.engine.graph.nodes import delete_repo_graph
-from app.engine.graph.schema import repo_node_id, require_driver
+from app.engine.graph.schema import INDEX_VERSION, repo_node_id, require_driver
 from app.engine.resolve.model import ResolveResult
 
 WRITE_BATCH = 500
@@ -84,6 +84,7 @@ def _node_rows(
             "git_url": repo.get("git_url"),
             "branch": repo.get("branch"),
             "commit_sha": repo.get("commit_sha"),
+            "index_version": INDEX_VERSION,
         }
     ]
     seen: set[str] = set()

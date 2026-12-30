@@ -71,7 +71,7 @@ For comparison, `app/` resolved 538 calls, 473 of them `exact`. The graph is str
 
 ---
 
-## Query contract (freeze in Q0)
+## Query contract (frozen in Q0)
 
 ### Limits
 
@@ -257,16 +257,13 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q0 – Query contract
 
-**Status**: draft
+**Status**: frozen
 
 **Description**: Freeze the contract above and open the new slice.
 
 **Decided**:
 
 - A configurable provider factory supports Gemini, OpenAI, and Anthropic. Development uses `gemini-4-hydrogen` on the free tier. See "LLM providers".
-
-**Decisions to confirm**:
-
 - Additive ingest changes in Q1–Q3, including the supplementary file list.
 - Async API, budgets, and the Q12 acceptance targets.
 
@@ -543,7 +540,7 @@ These are settings. Every model request counts toward the request cap, including
 - Record the provider, model, and budgets in every report
 - Document setup and example `curl` calls in `README.md`
 
-**Initial targets** (confirm in Q0):
+**Initial targets** (accepted in Q0):
 
 - 100% of citations resolve to real lines in the pinned commit
 - At least 80% of expected facts covered

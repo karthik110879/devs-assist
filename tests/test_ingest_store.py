@@ -8,6 +8,7 @@ from app.engine.store.errors import PostgresUnavailable, RepoBusy
 from app.engine.store.postgres import (
     INTERRUPTED_ERROR,
     create_ingest_job,
+    delete_repo,
     fail_interrupted_ingests,
     finalize_ingest_job,
     get_job,
@@ -16,6 +17,12 @@ from app.engine.store.postgres import (
     require_pool,
     update_job_repo_stage,
     update_repo_status,
+)
+from app.engine.store.sources import (
+    SourceFile,
+    get_repo_source,
+    list_repo_sources,
+    replace_repo_sources,
 )
 
 
@@ -161,6 +168,36 @@ def test_create_ingest_job_rejects_busy_repo_and_reuses_ready_repo() -> None:
     third = asyncio.run(get_job(pool, third_job))
     assert third is not None
     assert third["repos"][0]["repo_id"] == repo_id
+
+
+def test_repo_sources_replace_read_and_cascade() -> None:
+    pool, _, ids = _two_repo_job()
+    backend, frontend = ids["backend"], ids["frontend"]
+    old = SourceFile("old.py", "code", "python", 1, "old\n")
+    new = SourceFile("README.md", "doc", "markdown", 1, "new\n")
+    asyncio.run(replace_repo_sources(pool, backend, [old]))
+    asyncio.run(replace_repo_sources(pool, frontend, [old]))
+
+    asyncio.run(replace_repo_sources(pool, backend, [new]))
+
+    assert asyncio.run(get_repo_source(pool, backend, "old.py")) is None
+    assert asyncio.run(get_repo_source(pool, backend, "README.md")) == {
+        "repo_id": backend,
+        "path": "README.md",
+        "kind": "doc",
+        "language": "markdown",
+        "line_count": 1,
+        "content": "new\n",
+    }
+    with pytest.raises(ValueError, match="Unknown source kind"):
+        asyncio.run(
+            replace_repo_sources(pool, backend, [SourceFile("a", "binary", "text", 0, "")])
+        )
+    assert len(asyncio.run(list_repo_sources(pool, backend))) == 1
+
+    assert asyncio.run(delete_repo(pool, backend))
+    assert asyncio.run(list_repo_sources(pool, backend)) == []
+    assert len(asyncio.run(list_repo_sources(pool, frontend))) == 1
 
 
 def test_fail_interrupted_ingests_frees_busy_repo_and_closes_job() -> None:

@@ -10,7 +10,7 @@ from app.engine.chunk.model import ChunkResult
 from app.engine.embed.errors import EmbeddingDimensionError, EmbeddingModelError
 from app.engine.embed.model import Embedder
 from app.engine.embed.runtime import load_embedder
-from app.engine.embed.writer import write_chunk_embeddings
+from app.engine.embed.writer import write_chunk_embeddings, write_embedding_model
 from app.engine.graph.errors import Neo4jUnavailable
 from app.engine.store.postgres import get_job, update_job_repo_stage, update_repo_status
 
@@ -90,6 +90,7 @@ async def _embed_one_repo(
             )
         ]
         written = await write_chunk_embeddings(driver, database, rows)
+        await write_embedding_model(driver, database, str(repo_id), model_name)
     except Neo4jUnavailable:
         await _mark_failed(pool, job_id, repo_id, "Neo4j is not configured")
         return

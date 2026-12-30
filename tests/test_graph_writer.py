@@ -9,7 +9,7 @@ from app.engine.chunk.chunker import chunk_repo
 from app.engine.chunk.model import ChunkResult
 from app.engine.graph.errors import Neo4jUnavailable
 from app.engine.graph.nodes import count_repo_nodes, list_repo_nodes
-from app.engine.graph.schema import repo_node_id
+from app.engine.graph.schema import INDEX_VERSION, repo_node_id
 from app.engine.graph.writer import write_repo_graph
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
@@ -122,6 +122,7 @@ def test_file_and_symbol_nodes_omit_source_text() -> None:
         if "Repo" in node["labels"]:
             assert node["id"] == repo_node_id(str(REPO_A))
             assert node["git_url"]
+            assert node["index_version"] == INDEX_VERSION
 
 
 def test_missing_driver_raises() -> None:

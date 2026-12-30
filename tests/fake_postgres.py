@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +29,7 @@ class FakePostgresPool:
         self.ingest_jobs: dict[UUID, dict[str, Any]] = {}
         self.ingest_job_repos: dict[tuple[UUID, UUID], dict[str, Any]] = {}
         self.repo_files: dict[tuple[UUID, str], dict[str, Any]] = {}
+        self.repo_sources: dict[tuple[UUID, str], dict[str, Any]] = {}
 
     def acquire(self) -> FakePostgresPool:
         return self
@@ -132,6 +134,12 @@ class FakePostgresPool:
                 key: value for key, value in self.repo_files.items() if key[0] != repo_id
             }
             return "DELETE"
+        if "DELETE FROM repo_sources" in normalized and "WHERE repo_id = $1" in normalized:
+            repo_id = args[0]
+            self.repo_sources = {
+                key: value for key, value in self.repo_sources.items() if key[0] != repo_id
+            }
+            return "DELETE"
         if "UPDATE ingest_jobs" in normalized:
             job_id, status, error = args
             row = self.ingest_jobs[job_id]
@@ -140,6 +148,25 @@ class FakePostgresPool:
             row["updated_at"] = _now()
             return "UPDATE"
         raise AssertionError(f"Unhandled SQL in fake pool: {normalized}")
+
+    async def copy_records_to_table(
+        self,
+        table_name: str,
+        *,
+        records: Iterable[tuple[Any, ...]],
+        columns: Sequence[str],
+    ) -> str:
+        if table_name != "repo_sources":
+            raise AssertionError(f"Unhandled copy in fake pool: {table_name}")
+        for record in records:
+            row = dict(zip(columns, record, strict=True))
+            if any(isinstance(value, str) and "\0" in value for value in row.values()):
+                raise ValueError("invalid byte sequence for encoding UTF8: 0x00")
+            key = (row["repo_id"], row["path"])
+            if row["repo_id"] not in self.repositories or key in self.repo_sources:
+                raise ValueError("repo_sources constraint violated")
+            self.repo_sources[key] = row
+        return "COPY"
 
     async def fetchrow(self, sql: str, *args: object) -> dict[str, Any] | None:
         rows = await self.fetch(sql, *args)
@@ -201,7 +228,21 @@ class FakePostgresPool:
             self.repo_files = {
                 key: value for key, value in self.repo_files.items() if key[0] != repo_id
             }
+            self.repo_sources = {
+                key: value for key, value in self.repo_sources.items() if key[0] != repo_id
+            }
             return [{"repo_id": repo_id}]
+        if "FROM repo_sources" in normalized and "AND path = $2" in normalized:
+            row = self.repo_sources.get((args[0], args[1]))
+            return [deepcopy(row)] if row else []
+        if "FROM repo_sources" in normalized:
+            rows = [
+                {key: value for key, value in row.items() if key != "content"}
+                for (stored_repo_id, _path), row in self.repo_sources.items()
+                if stored_repo_id == args[0]
+            ]
+            rows.sort(key=lambda item: item["path"])
+            return rows
         if "FROM repositories" in normalized and "WHERE repo_id = $1" in normalized:
             repo_id = args[0]
             row = self.repositories.get(repo_id)

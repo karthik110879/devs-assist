@@ -16,6 +16,8 @@ GRAPH_LABELS = (
     "CodeChunk",
 )
 
+# Bump when ingest writes something retrieval depends on. Older repos then need re-ingest.
+INDEX_VERSION = 1
 VECTOR_INDEX_NAME = "code_chunk_embedding"
 VECTOR_SIMILARITY = "cosine"
 

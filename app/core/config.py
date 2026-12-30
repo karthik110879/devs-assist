@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     ingest_keep_workspace: bool = False
     ingest_file_max_bytes: int = 1_048_576
     ingest_chunk_max_chars: int = Field(default=800, ge=400)
+    ingest_supplementary_file_max_bytes: int = Field(default=262_144, ge=0)
+    ingest_supplementary_total_max_bytes: int = Field(default=10_485_760, ge=0)
 
     @field_validator(
         "neo4j_uri",
@@ -138,6 +140,20 @@ class Settings(BaseSettings):
     def _blank_file_max_bytes_to_default(cls, value: object) -> object:
         if value is None or (isinstance(value, str) and not value.strip()):
             return 1_048_576
+        return value
+
+    @field_validator("ingest_supplementary_file_max_bytes", mode="before")
+    @classmethod
+    def _blank_supplementary_file_max_bytes_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 262_144
+        return value
+
+    @field_validator("ingest_supplementary_total_max_bytes", mode="before")
+    @classmethod
+    def _blank_supplementary_total_max_bytes_to_default(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 10_485_760
         return value
 
     @property

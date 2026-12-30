@@ -81,6 +81,18 @@ class FakeNeo4jSession:
         if "queryNodes" in normalized:
             return FakeNeo4jResult(self._vector_hits(params))
 
+        if "MATCH (r:Repo {id: $id})" in normalized:
+            return FakeNeo4jResult(
+                [
+                    {
+                        key: node.get(key)
+                        for key in ("commit_sha", "index_version", "embedding_model")
+                    }
+                    for node in self._driver.nodes
+                    if "Repo" in node["labels"] and node["id"] == params["id"]
+                ]
+            )
+
         if "RETURN n.id AS id" in normalized:
             repo_id = str(params["repo_id"])
             records = [

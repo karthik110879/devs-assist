@@ -12,6 +12,7 @@ from app.engine.git.stage import run_clone_stage
 from app.engine.graph.stage import run_graph_stage
 from app.engine.parse.stage import run_parse_stage
 from app.engine.resolve.stage import run_resolve_stage
+from app.engine.source.stage import run_source_stage
 from app.engine.store.postgres import (
     SUCCESS_STAGES,
     finalize_ingest_job,
@@ -33,6 +34,8 @@ async def run_ingest_pipeline(
     keep_workspace: bool,
     max_file_bytes: int,
     max_chunk_chars: int,
+    max_supplementary_file_bytes: int,
+    max_supplementary_total_bytes: int,
     driver: AsyncDriver | None,
     database: str,
     embedding_model: str,
@@ -62,6 +65,14 @@ async def run_ingest_pipeline(
         )
         resolved = await run_resolve_stage(pool, job_id, parsed)
         chunked = await run_chunk_stage(pool, job_id, parsed, max_chars=max_chunk_chars)
+        await run_source_stage(
+            pool,
+            job_id,
+            parsed,
+            workspace_dir=workspace_dir,
+            max_file_bytes=max_supplementary_file_bytes,
+            max_total_bytes=max_supplementary_total_bytes,
+        )
         await run_graph_stage(
             pool,
             job_id,

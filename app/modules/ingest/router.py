@@ -60,6 +60,8 @@ async def create_ingest(
         keep_workspace=settings.ingest_keep_workspace,
         max_file_bytes=settings.ingest_file_max_bytes,
         max_chunk_chars=settings.ingest_chunk_max_chars,
+        max_supplementary_file_bytes=settings.ingest_supplementary_file_max_bytes,
+        max_supplementary_total_bytes=settings.ingest_supplementary_total_max_bytes,
         driver=neo4j.driver,
         database=neo4j.database,
         embedding_model=settings.embedding_model,

@@ -2,7 +2,7 @@ from typing import Any
 
 from neo4j import AsyncDriver
 
-from app.engine.graph.schema import require_driver
+from app.engine.graph.schema import repo_node_id, require_driver
 
 LOOKUP_CYPHER = """
 MATCH (n {repo_id: $repo_id})
@@ -13,6 +13,13 @@ ORDER BY labels, id
 COUNT_CYPHER = """
 MATCH (n {repo_id: $repo_id})
 RETURN count(n) AS count
+"""
+
+REPO_INDEX_CYPHER = """
+MATCH (r:Repo {id: $id})
+RETURN r.commit_sha AS commit_sha,
+       r.index_version AS index_version,
+       r.embedding_model AS embedding_model
 """
 
 DELETE_CYPHER = """
@@ -46,6 +53,19 @@ async def count_repo_nodes(
     if record is None:
         return 0
     return int(record["count"])
+
+
+async def get_repo_index(
+    driver: AsyncDriver | None,
+    database: str,
+    repo_id: str,
+) -> dict[str, Any] | None:
+    """Return the commit, index version, and embedding model stamped on the Repo node."""
+    driver = require_driver(driver)
+    async with driver.session(database=database) as session:
+        result = await session.run(REPO_INDEX_CYPHER, id=repo_node_id(repo_id))
+        record = await result.single()
+    return None if record is None else dict(record)
 
 
 async def delete_repo_graph(
