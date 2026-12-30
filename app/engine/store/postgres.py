@@ -23,6 +23,7 @@ JOB_STATUSES = ("queued", "ready", "partial", "failed")
 SUCCESS_STAGES = ("ready",)
 TERMINAL_STATUSES = ("ready", "failed")
 BUSY_STATUSES = tuple(stage for stage in REPO_STAGES if stage not in TERMINAL_STATUSES)
+INTERRUPTED_ERROR = "Ingest was interrupted by a server restart"
 
 
 def require_pool(pool: Pool | None) -> Pool:
@@ -310,6 +311,36 @@ async def update_repo_status(
             commit_sha,
             error,
         )
+
+
+async def fail_interrupted_ingests(pool: Pool | None) -> int:
+    """Fail ingests left unfinished by a previous process. Returns the number of repos."""
+    pool = require_pool(pool)
+    busy_repos = [repo for repo in await list_repos(pool) if repo_is_busy(repo["status"])]
+    for repo in busy_repos:
+        await update_repo_status(pool, repo["repo_id"], "failed", error=INTERRUPTED_ERROR)
+
+    async with pool.acquire() as connection:
+        open_jobs = await connection.fetch(
+            """
+            SELECT job_id FROM ingest_jobs
+            WHERE status = $1
+            ORDER BY created_at
+            """,
+            "queued",
+        )
+    for row in open_jobs:
+        job_id = row["job_id"]
+        job = await get_job(pool, job_id)
+        if job is None:
+            continue
+        for repo in job["repos"]:
+            if repo_is_busy(repo["stage"]):
+                await update_job_repo_stage(
+                    pool, job_id, repo["repo_id"], "failed", error=INTERRUPTED_ERROR
+                )
+        await finalize_ingest_job(pool, job_id)
+    return len(busy_repos)
 
 
 async def upsert_repo_file(

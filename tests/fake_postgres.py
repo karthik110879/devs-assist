@@ -159,6 +159,11 @@ class FakePostgresPool:
             job_id = args[0]
             row = self.ingest_jobs.get(job_id)
             return [deepcopy(row)] if row else []
+        if "FROM ingest_jobs" in normalized and "WHERE status = $1" in normalized:
+            status = args[0]
+            jobs = [row for row in self.ingest_jobs.values() if row["status"] == status]
+            jobs.sort(key=lambda row: row["created_at"])
+            return [{"job_id": row["job_id"]} for row in jobs]
         if "FROM ingest_job_repos jr" in normalized:
             job_id = args[0]
             rows: list[dict[str, Any]] = []

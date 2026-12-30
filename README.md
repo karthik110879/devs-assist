@@ -42,6 +42,7 @@ Rules:
 - HTTPS only; reject `file://`, localhost, private IPs, and credentials in the URL
 - `branch` optional (default branch); `name` optional (from the repo path)
 - Same `(git_url, branch)` re-ingest reuses `repo_id`, replaces that repo’s graph, and updates SHA and timestamps. A second ingest is rejected with `409` while that repo is `queued` or running
+- On startup, any repo left `queued` or running is marked `failed` and its job is closed, so the repo can be ingested again. This assumes one server process per Postgres database
 - One repo failing does not cancel the other
 - Languages: Python, Ruby/Rails, JS/TS/TSX, and Angular/React templates and styles; other extensions are skipped and counted
 - No cross-repo edges

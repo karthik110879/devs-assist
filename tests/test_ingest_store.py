@@ -6,7 +6,9 @@ from fake_postgres import FakePostgresPool
 
 from app.engine.store.errors import PostgresUnavailable, RepoBusy
 from app.engine.store.postgres import (
+    INTERRUPTED_ERROR,
     create_ingest_job,
+    fail_interrupted_ingests,
     finalize_ingest_job,
     get_job,
     get_repo,
@@ -159,3 +161,37 @@ def test_create_ingest_job_rejects_busy_repo_and_reuses_ready_repo() -> None:
     third = asyncio.run(get_job(pool, third_job))
     assert third is not None
     assert third["repos"][0]["repo_id"] == repo_id
+
+
+def test_fail_interrupted_ingests_frees_busy_repo_and_closes_job() -> None:
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "ready"))
+    asyncio.run(update_repo_status(pool, ids["backend"], "ready", commit_sha="abc123"))
+    asyncio.run(
+        update_job_repo_stage(
+            pool, job_id, ids["frontend"], "parsing", counts={"files_kept": 3}
+        )
+    )
+    asyncio.run(update_repo_status(pool, ids["frontend"], "parsing", commit_sha="def456"))
+
+    assert asyncio.run(fail_interrupted_ingests(pool)) == 1
+
+    job = asyncio.run(get_job(pool, job_id))
+    assert job is not None
+    assert job["status"] == "partial"
+    repos = {repo["name"]: repo for repo in job["repos"]}
+    assert repos["backend"]["status"] == "ready"
+    assert repos["backend"]["stage"] == "ready"
+    assert repos["backend"]["error"] is None
+    assert repos["frontend"]["status"] == "failed"
+    assert repos["frontend"]["stage"] == "failed"
+    assert repos["frontend"]["error"] == INTERRUPTED_ERROR
+    assert repos["frontend"]["job_repo_error"] == INTERRUPTED_ERROR
+    assert repos["frontend"]["counts"] == {"files_kept": 3}
+    assert repos["frontend"]["commit_sha"] == "def456"
+
+    assert asyncio.run(fail_interrupted_ingests(pool)) == 0
+    retry = asyncio.run(
+        create_ingest_job(pool, [{"git_url": "https://github.com/org/frontend.git"}])
+    )
+    assert retry != job_id

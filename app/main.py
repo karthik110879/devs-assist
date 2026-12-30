@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.engine.graph.schema import ensure_schema as ensure_graph_schema
+from app.engine.store.postgres import fail_interrupted_ingests
 from app.engine.store.schema import ensure_schema
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await ensure_schema(postgres.pool)
         except Exception:
             logger.exception("Failed to apply Postgres schema")
+        # Ingest runs in this process, so anything unfinished at startup is stale.
+        try:
+            interrupted = await fail_interrupted_ingests(postgres.pool)
+            if interrupted:
+                logger.warning("Marked %d interrupted repo ingest(s) as failed", interrupted)
+        except Exception:
+            logger.exception("Failed to clean up interrupted ingests")
     neo4j = cast(Neo4jConnector, registry.get("neo4j"))
     if neo4j.driver is not None:
         try:
