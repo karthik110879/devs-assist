@@ -18,7 +18,7 @@ GRAPH_LABELS = (
 SYMBOL_LABELS = ("File", "Class", "Function", "Method")
 
 # Bump when ingest writes something retrieval depends on. Older repos then need re-ingest.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 VECTOR_INDEX_NAME = "code_chunk_embedding"
 VECTOR_SIMILARITY = "cosine"
 CHUNK_TEXT_INDEX_NAME = "code_chunk_text"

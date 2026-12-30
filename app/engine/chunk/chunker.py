@@ -41,7 +41,9 @@ def _chunk_file(item: ParsedFile, max_chars: int) -> list[CodeChunk]:
         if units:
             drafts.append(("class", symbol.qualified_name, symbol.id, symbol.signature, units))
 
-    module_units = _module_units(lines, symbols)
+    # A one-line function shares its line with others, so its chunk may hold only part of it.
+    held = {(line, text.strip()) for _, _, _, _, units in drafts for line, text in units}
+    module_units = _module_units(lines, symbols, held)
     if module_units:
         drafts.append(("module", item.path, file_symbol.id, None, module_units))
 
@@ -123,7 +125,9 @@ def _class_units(symbol: Symbol, lines: list[str], symbols: list[Symbol]) -> lis
     return [(line, lines[line - 1]) for line in kept]
 
 
-def _module_units(lines: list[str], symbols: list[Symbol]) -> list[Unit]:
+def _module_units(
+    lines: list[str], symbols: list[Symbol], held: set[tuple[int, str]]
+) -> list[Unit]:
     covered: set[int] = set()
     bounds: Counter[int] = Counter()
     for symbol in symbols:
@@ -133,7 +137,8 @@ def _module_units(lines: list[str], symbols: list[Symbol]) -> list[Unit]:
     shared = {line for line, count in bounds.items() if count > 1}
     units = []
     for number, text in enumerate(lines, start=1):
-        if number not in covered or number in shared:
+        partly_held = number in shared and (number, text.strip()) not in held
+        if number not in covered or partly_held:
             units.append((number, text))
     if not any(text.strip() for _, text in units):
         return []

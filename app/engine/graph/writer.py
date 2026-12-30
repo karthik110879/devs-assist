@@ -4,12 +4,20 @@ from neo4j import AsyncDriver
 
 from app.engine.chunk.model import ChunkResult
 from app.engine.graph.nodes import delete_repo_graph
-from app.engine.graph.schema import INDEX_VERSION, SYMBOL_LABELS, repo_node_id, require_driver
+from app.engine.graph.schema import (
+    GRAPH_LABELS,
+    INDEX_VERSION,
+    SYMBOL_LABELS,
+    repo_node_id,
+    require_driver,
+)
 from app.engine.graph.terms import expand_text
 from app.engine.resolve.model import ResolveResult
 
 WRITE_BATCH = 500
-EDGE_KINDS = ("DEFINES", "IMPORTS", "INHERITS", "CALLS")
+EDGE_KINDS = ("DEFINES", "IMPORTS", "INHERITS", "CALLS", "REFERENCES")
+# Ids are indexed per label, so a match without labels scans every node.
+ANY_LABEL = "|".join(GRAPH_LABELS)
 
 
 def node_query(label: str) -> str:
@@ -21,7 +29,10 @@ def node_query(label: str) -> str:
 
 
 def edge_query(kind: str) -> str:
-    if kind in EDGE_KINDS:
+    if kind == "REFERENCES":
+        merge = "MERGE (a)-[r:REFERENCES {line: row.line, via: row.via}]->(b)"
+        setters = "SET r.repo_id = row.repo_id, r.resolution = row.resolution"
+    elif kind in EDGE_KINDS:
         merge = f"MERGE (a)-[r:{kind} {{line: row.line}}]->(b)"
         setters = "SET r.repo_id = row.repo_id, r.resolution = row.resolution"
     else:
@@ -29,8 +40,8 @@ def edge_query(kind: str) -> str:
         setters = "SET r.repo_id = row.repo_id"
     return f"""
     UNWIND $rows AS row
-    MATCH (a {{id: row.from_id}})
-    MATCH (b {{id: row.to_id}})
+    MATCH (a:{ANY_LABEL} {{id: row.from_id}})
+    MATCH (b:{ANY_LABEL} {{id: row.to_id}})
     {merge}
     {setters}
     """
@@ -108,6 +119,10 @@ def _node_rows(
             row["end_line"] = symbol.end_line
             row["signature"] = symbol.signature
             row["docstring"] = symbol.docstring
+        if symbol.kind == "Class":
+            row["declaration"] = symbol.declaration
+        if symbol.id in resolved.unresolved_names:
+            row["unresolved_calls"] = resolved.unresolved_names[symbol.id]
         rows[symbol.kind].append(row)
 
     rows["ExternalModule"] = []
@@ -163,23 +178,24 @@ def _edge_rows(
         if symbol.kind == "File" and symbol.repo_id == repo_id:
             edges["CONTAINS"].append(_link(repo_id, repo_node, symbol.id))
 
-    seen: set[tuple[str, str, str, int]] = set()
+    seen: set[tuple[str, str, str, int, str | None]] = set()
     for edge in resolved.edges:
         if edge.repo_id != repo_id or edge.to_id is None or edge.kind not in EDGE_KINDS:
             continue
-        key = (edge.kind, edge.from_id, edge.to_id, edge.line)
+        key = (edge.kind, edge.from_id, edge.to_id, edge.line, edge.via)
         if key in seen:
             continue
         seen.add(key)
-        edges[edge.kind].append(
-            {
-                "repo_id": repo_id,
-                "from_id": edge.from_id,
-                "to_id": edge.to_id,
-                "line": edge.line,
-                "resolution": edge.resolution,
-            }
-        )
+        row = {
+            "repo_id": repo_id,
+            "from_id": edge.from_id,
+            "to_id": edge.to_id,
+            "line": edge.line,
+            "resolution": edge.resolution,
+        }
+        if edge.via is not None:
+            row["via"] = edge.via
+        edges[edge.kind].append(row)
 
     for chunk in chunked.chunks:
         if chunk.repo_id != repo_id:

@@ -123,6 +123,23 @@ def test_class_chunk_keeps_fields_and_skips_a_method_only_class() -> None:
     assert not any(chunk.kind == "class" for chunk in methods_only.chunks)
 
 
+def test_last_method_line_is_not_copied_into_a_module_chunk() -> None:
+    result = _chunk(
+        {
+            "a.py": ("class A:\n    def save(self):\n        return 1\n", "python"),
+            "one.js": ("var x = 1; function a(){} function b(){}\n", "javascript"),
+        }
+    )
+
+    assert [chunk.kind for chunk in result.chunks if chunk.file_path == "a.py"] == ["function"]
+    # Code beside one-line functions is in no other chunk, so it must stay.
+    assert any(
+        chunk.kind == "module" and "var x" in chunk.text
+        for chunk in result.chunks
+        if chunk.file_path == "one.js"
+    )
+
+
 def test_css_file_yields_only_module_chunks() -> None:
     result = _chunk({"app.css": ("body {\n  color: red;\n}\n", "css")})
 

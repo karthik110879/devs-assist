@@ -1,4 +1,4 @@
-"""Search checks against the Neo4j in `.env`. Run with `pytest -m live`.
+"""Search and graph write checks against the Neo4j in `.env`. Run with `pytest -m live`.
 
 Fakes cannot prove that Cypher is valid or that the indexes isolate repos. Nodes are written under
 random repo ids and deleted afterwards.
@@ -19,7 +19,7 @@ from app.engine.chunk.chunker import chunk_repo
 from app.engine.embed.writer import write_chunk_embeddings
 from app.engine.graph.nodes import delete_repo_graph
 from app.engine.graph.schema import VECTOR_INDEX_LOOKUP, VECTOR_INDEX_NAME, ensure_schema
-from app.engine.graph.writer import write_repo_graph
+from app.engine.graph.writer import edge_query, write_repo_graph
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
 from app.engine.resolve.resolver import resolve_repo
@@ -69,6 +69,7 @@ async def _index(
     driver: AsyncDriver, database: str, repo_id: str, parsed: ParseResult, vectors: list
 ) -> None:
     chunked = chunk_repo(parsed, 800)
+    vectors = vectors or [[1.0] + [0.0] * 383] * len(chunked.chunks)
     assert len(chunked.chunks) == len(vectors)
     repo = {"repo_id": repo_id, "name": "live-search-test"}
     await write_repo_graph(driver, database, repo, resolve_repo(parsed), chunked, {})
@@ -220,3 +221,30 @@ def test_find_symbols_is_exact_and_uses_the_name_index(
     assert wrong_case == []
     assert "Class(repo_id, name)" in plan
     assert "Function(repo_id, name)" in plan
+
+
+def test_references_are_written_through_the_id_indexes(settings: Settings) -> None:
+    repo_id = str(uuid4())
+    source = "const Row = () => null;\nexport const Page = () => <Row a={Row} />;\n"
+    parsed = ParseResult(files=[parse_file(repo_id, "page.tsx", source, "tsx")])
+
+    async def _check(driver: AsyncDriver, database: str) -> tuple[list[tuple[str, str]], str]:
+        await ensure_schema(driver, database, settings.embedding_dimensions)
+        try:
+            await _index(driver, database, repo_id, parsed, [])
+            async with driver.session(database=database) as session:
+                result = await session.run(
+                    "MATCH (:Function {repo_id: $repo_id})-[r:REFERENCES]->(b:Function) "
+                    "RETURN b.name AS name, r.via AS via ORDER BY via",
+                    repo_id=repo_id,
+                )
+                links = [(record["name"], record["via"]) async for record in result]
+                result = await session.run("EXPLAIN " + edge_query("REFERENCES"), rows=[])
+                return links, str((await result.consume()).plan)
+        finally:
+            await delete_repo_graph(driver, database, repo_id)
+
+    links, plan = _run(settings, _check)
+    assert links == [("Row", "jsx"), ("Row", "prop")]
+    assert "NodeUniqueIndexSeek" in plan
+    assert "AllNodesScan" not in plan

@@ -325,6 +325,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q3 – Framework-aware relationships
 
+**Status**: implemented
+
 **Description**: Add the links that Rails, React, and Angular flows depend on. Keep the rules deterministic and small.
 
 **Tasks**:
@@ -337,6 +339,11 @@ These are settings. Every model request counts toward the request cap, including
 - Index TypeScript `interface`, `type`, and `enum` as `Class` nodes with a `declaration` property
 - Store up to a capped number of unresolved callee names on each caller, keeping only names defined somewhere in the repo
 - Add counts for the new edges
+- Added during implementation: resolve `@/` and `~/` imports and follow re-exports, since JSX links depend on them
+- Added during implementation: link Ruby calls written without parentheses when the name is a method on the same class or its parents
+- Added during implementation: never guess a target in another file for a name that an import already places, after a check on a React monorepo linked one app to another
+- Added during implementation: match edge endpoints by label so graph writes use the id indexes, and stop copying a method's last line into a module chunk
+- Not covered: `.jbuilder`, `.haml`, and `.slim` views, dynamic routes, route `concerns`, polymorphic associations, `render @record`, Angular attribute selectors, and custom `tsconfig` path aliases
 
 **Touch points**: `app/engine/parse/`, `app/engine/resolve/`, `app/engine/graph/writer.py`, `tests/fixtures/`
 

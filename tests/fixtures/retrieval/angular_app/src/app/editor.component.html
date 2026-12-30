@@ -1,0 +1,4 @@
+<form (ngSubmit)="submit(article)">
+  <app-tag [name]="name" (removed)="articles.save($event)"></app-tag>
+  <button type="button" (click)="missing()">Cancel</button>
+</form>

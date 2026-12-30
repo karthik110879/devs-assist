@@ -159,12 +159,19 @@ class FakeNeo4jSession:
         for row in rows:
             if row["from_id"] not in node_ids or row["to_id"] not in node_ids:
                 continue
-            key = (kind, row["from_id"], row["to_id"], row.get("line"))
+            key = (kind, row["from_id"], row["to_id"], row.get("line"), row.get("via"))
             existing = next(
                 (
                     rel
                     for rel in self._driver.relationships
-                    if (rel["kind"], rel["from_id"], rel["to_id"], rel.get("line")) == key
+                    if (
+                        rel["kind"],
+                        rel["from_id"],
+                        rel["to_id"],
+                        rel.get("line"),
+                        rel.get("via"),
+                    )
+                    == key
                 ),
                 None,
             )
