@@ -77,8 +77,8 @@ For comparison, `app/` resolved 538 calls, 473 of them `exact`. The graph is str
 
 - Read-only. The agent never edits code, runs repo code, opens a shell, or browses the web.
 - 1–2 repos per query, each `ready`.
-- No auth in this slice. Keep the service on a trusted network, because every query spends LLM credit.
-- Retrieved code is sent to the configured LLM provider.
+- No auth in this slice. Keep the service on a trusted network, because every query spends LLM quota or credit.
+- Retrieved code is sent to the configured LLM provider. Google may use content sent on the Gemini free tier to improve its products, so use only public repos while on that tier.
 - Answers describe the ingested commit. Git history is unavailable because clones are shallow.
 
 ### Endpoints
@@ -140,6 +140,7 @@ Queries are asynchronous for the same reason ingest is: an investigation can tak
 - `flow`: filled for flow questions. `basis` is `code` | `graph_exact` | `graph_heuristic` | `inferred`.
 - `confidence`: `high` | `medium` | `low`.
 - `stop_reason`: `answered` | `needs_input` | `budget_exhausted`.
+- `usage` also records `provider` and `model`.
 
 ### Errors
 
@@ -148,12 +149,12 @@ Existing shape `{"error": {"code", "message", "request_id"}}`.
 - `404` unknown repo, query, or conversation
 - `409` repo not `ready`, repo needs re-ingest, or another query is running in the same conversation
 - `422` invalid body
-- `429` too many running queries
+- `429` too many running queries, or the daily LLM quota is known to be used up
 - `503` Postgres, Neo4j, or LLM not configured
 
 ### Storage additions
 
-- **Postgres**: `repo_sources` (full text per file and commit), `conversations`, `queries`. Full text sits in Postgres so Aura's storage stays available for the graph and vectors.
+- **Postgres**: `repo_sources` (full text per file and commit), `conversations`, `queries`, `llm_usage`. Full text sits in Postgres so Aura's storage stays available for the graph and vectors.
 - **Neo4j**: new properties, a `REFERENCES` edge, and search indexes. No cross-repo edges.
 - Deleting a repo also deletes its sources and every conversation that used it.
 
@@ -161,8 +162,38 @@ Existing shape `{"error": {"code", "message", "request_id"}}`.
 
 - HTTP in `app/modules/query/`. It does not import `app/modules/ingest/`.
 - Retrieval in `app/engine/retrieval/`, the loop and prompts in `app/engine/agent/`.
-- LLM client in `app/connectors/llm.py`, passed into the engine as an argument.
+- LLM providers in `app/connectors/llm/`, passed into the engine as an argument. The engine contains no provider-specific code.
 - The agent calls fixed, parameterized tools. It never writes Cypher or SQL.
+
+### LLM providers
+
+One provider is active at a time, chosen in `.env`. Each uses its vendor's own SDK and API.
+
+| `LLM_PROVIDER` | SDK | API | Key setting |
+| --- | --- | --- | --- |
+| `gemini` (default) | `google-genai` | Interactions API | `GEMINI_API_KEY` |
+| `openai` | `openai` | Responses API | `OPENAI_API_KEY` |
+| `anthropic` | `anthropic` | Messages API | `ANTHROPIC_API_KEY` |
+
+```env
+LLM_PROVIDER=gemini
+LLM_MODEL=gemini-4-hydrogen
+GEMINI_API_KEY=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+LLM_REASONING_EFFORT=
+LLM_MAX_OUTPUT_TOKENS=
+LLM_REQUESTS_PER_MINUTE=5
+LLM_REQUESTS_PER_DAY=20
+```
+
+- `LLM_MODEL` defaults to `gemini-4-hydrogen` for Gemini. OpenAI and Anthropic require an explicit model.
+- Separate keys let you switch providers by changing `LLM_PROVIDER` and `LLM_MODEL`.
+- A blank `LLM_REASONING_EFFORT` or `LLM_MAX_OUTPUT_TOKENS` uses the provider default. Each adapter maps the effort to its own parameter.
+- The rate limits default to the reported Gemini free-tier values. `0` disables a limit.
+- There is no automatic fallback to another provider, so a free setup never starts spending on a paid one.
+
+[`gemini-4-hydrogen`](https://aistudio.google.com/docs/models/gemini-4-hydrogen) supports function calling, structured output, and a 1M-token context. Third-party reports put its free tier at about 5 requests per minute, 250K input tokens per minute, and 20 requests per day, counted per project. Check the actual numbers on the AI Studio rate-limit page.
 
 ### Out of scope
 
@@ -181,7 +212,7 @@ validate repos and pin their snapshot
       results are trimmed and recorded as evidence
       stop when the model submits, asks the user, or nears its budget
   → validate the submission (citations, paths, required fields)
-  → review (plans always; answers when complex)
+  → review when the budget allows a review round
   → if problems remain and budget allows, return to the loop
   → save and return the result
 ```
@@ -212,14 +243,15 @@ Tool rules:
 
 ### Starting budgets
 
-These are settings. Tune them with Q12.
+These are settings. Every model request counts toward the request cap, including reviews, repairs, and retries. The defaults fit the free tier, which allows roughly four answers or two to three plans a day. Raise them on a paid tier and tune them with Q12.
 
-| Budget | Answer | Plan |
-| --- | --- | --- |
-| Model turns | 12 | 20 |
-| Tool calls | 30 | 50 |
-| Wall time | 120 s | 240 s |
-| Review rounds | 1 | 2 |
+| Budget | Free answer (default) | Free plan (default) | Paid answer | Paid plan |
+| --- | --- | --- | --- | --- |
+| Model requests | 5 | 8 | 12 | 20 |
+| Tool calls | 20 | 30 | 30 | 50 |
+| Wall time | 180 s | 300 s | 120 s | 240 s |
+| Review rounds | 0 | 1 | 1 | 2 |
+| Concurrent queries | 1 | 1 | 3 | 3 |
 
 ---
 
@@ -229,9 +261,12 @@ These are settings. Tune them with Q12.
 
 **Description**: Freeze the contract above and open the new slice.
 
+**Decided**:
+
+- A configurable provider factory supports Gemini, OpenAI, and Anthropic. Development uses `gemini-4-hydrogen` on the free tier. See "LLM providers".
+
 **Decisions to confirm**:
 
-- LLM provider and model. The model must support reliable tool calling. Default proposal: one connector for an OpenAI-compatible Chat Completions API, set by `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`. If the chosen provider limits tool calling or reasoning on that API, implement its native API behind the same interface.
 - Additive ingest changes in Q1–Q3, including the supplementary file list.
 - Async API, budgets, and the Q12 acceptance targets.
 
@@ -345,23 +380,38 @@ These are settings. Tune them with Q12.
 
 ---
 
-## Ticket Q6 – LLM connector
+## Ticket Q6 – LLM provider factory
 
-**Description**: One async client for chat with tools.
+**Description**: One async chat-with-tools interface over Gemini, OpenAI, and Anthropic.
+
+**Layout** in `app/connectors/llm/`. The shared types live here because connectors cannot import the engine.
+
+- `base.py`: `ChatModel` protocol, neutral message, tool, tool call, and usage types, and shared errors
+- `factory.py`: `create_chat_model(settings)`, a plain lookup from provider name to adapter
+- `gemini.py`, `openai.py`, `anthropic.py`: one adapter each
+- `limits.py`: rate limiting and retries shared by all adapters
+- `connector.py`: the single `llm` `Connector`, registered in `build_registry()` and exposed through `app/api/deps.py`
 
 **Tasks**:
 
-- `app/connectors/llm.py` implementing `Connector`, registered in `build_registry()`, exposed through `app/api/deps.py`
-- `LLM_API_KEY` as `SecretStr`. Unset settings mean `not_configured` and the app still starts
-- `ping()` uses a cheap, cached check that spends no tokens
-- A small `ChatModel` protocol in the engine: messages and tools in; text, tool calls, and usage out
-- Preserve provider fields on assistant messages that must be sent back on the next turn
-- Timeouts and bounded retries with backoff for `429` and `5xx`
-- Do not depend on forced tool choice or strict schemas; validate in Python
+- `ChatModel.complete(system, messages, tools)` returns text, tool calls, usage, and a finish reason
+- Keep the provider's raw assistant turn on the neutral message and replay it unchanged. This carries Gemini thought signatures, OpenAI reasoning items, and Anthropic thinking blocks
+- Keep history on the client. Send `store=False` to Gemini and OpenAI
+- Gemini: use the async Interactions client, resend tools and system instruction on every turn, and answer all parallel calls together. Do not send `thinking_budget` or explicit cache settings, which Gemini 4 rejects
+- OpenAI: use the Responses API, since newer models restrict tool calling on Chat Completions. Set `strict` explicitly on tools
+- Anthropic: return all tool results for a turn in one user message and flag failed tools with `is_error`
+- Leave tool choice on automatic, because some models reject forced tool choice. Validate arguments in Python
+- Map refusals, blocked output, truncated output, and malformed tool calls to shared outcomes
+- API keys are `SecretStr`, passed explicitly to the SDK. A missing key or model means `not_configured` and the app still starts. An unknown provider name is a startup configuration error
+- `ping()` fetches model metadata, caches the result, and never generates text
+- Pace requests to `LLM_REQUESTS_PER_MINUTE`. Track `LLM_REQUESTS_PER_DAY` in Postgres so a restart does not reset the count
+- Retry per-minute `429`s and `5xx` errors with bounded backoff, honoring the provider's retry delay. Disable the SDKs' own retries so attempts are counted once. Do not retry an exhausted daily quota or a bad key
 - Never log prompts, completions, or keys
 - `tests/fake_llm.py` with scripted replies
 
-**Acceptance**: A scripted tool round trip works. Missing config leaves readiness healthy. A live smoke call completes one tool round trip with the chosen model.
+**Touch points**: `app/connectors/llm/`, `app/connectors/registry.py`, `app/api/deps.py`, `app/core/config.py`, `.env.example`, `requirements.txt`, `tests/conftest.py`
+
+**Acceptance**: The factory builds each adapter. All three pass the same contract tests against recorded responses: text, parallel tool calls, replay of reasoning data, usage, and errors. Missing config leaves readiness healthy. A live smoke call completes one tool round trip on `gemini-4-hydrogen`. OpenAI and Anthropic are marked unverified live until a key is available.
 
 ---
 
@@ -371,7 +421,7 @@ These are settings. Tune them with Q12.
 
 **Tasks**:
 
-- Tool schemas and descriptions that say when to use each tool
+- Tool schemas and descriptions that say when to use each tool. Keep schemas flat and within the JSON Schema subset all three providers accept
 - Validate arguments and apply the tool rules above
 - Evidence registry: each returned location gets an id such as `E7` mapped to repo, commit, path, and lines
 - Format code with line numbers and graphs as indented trees
@@ -389,14 +439,17 @@ These are settings. Tune them with Q12.
 
 **Tasks**:
 
-- Seed context with the overview and the top hits plus a compact one-hop neighborhood
+- Seed context with the overview and the top hits plus a compact one-hop neighborhood. On small budgets, include the source of the top hits so simple questions finish in one or two requests
+- Tell the model how many requests remain and ask it to batch independent tool calls
 - System prompt with a short playbook per question kind. For flows: find the entry point, follow it forward, read each hop, and check callbacks, hooks, jobs, and templates
 - Run independent tool calls from one turn concurrently and return results in call order
-- Enforce turn, tool, token, and time budgets. Reserve enough for a final answer
-- Near the context limit, replace the oldest tool output with its evidence ids and a one-line summary. Keep notes
+- Enforce request, tool, token, and time budgets. Reserve enough for a final answer
+- If the model replies in plain text, ask once for a submission. If it does so again, treat the text as a draft and run the same checks
+- Keep history append-only so provider reasoning data and prompt caching stay valid. If the context limit is reached, start a fresh history holding the question, notes, and evidence summaries
 - Detect repeated calls with no new evidence and tell the model to change approach or finish
 - Support cancellation between steps and report each step
 - On budget exhaustion, answer from the evidence gathered and list what is missing
+- If the provider quota runs out mid-query, fail with a clear message and keep the steps taken
 
 **Touch points**: `app/engine/agent/loop.py`, `app/engine/agent/prompts.py`, `app/engine/agent/context.py`
 
@@ -413,7 +466,7 @@ These are settings. Tune them with Q12.
 - `submit_answer` takes Markdown with evidence markers, optional flow steps, confidence, and limitations
 - Deterministic checks: every marker exists; cited ranges lie inside evidence; an `answer` has at least one citation; flow steps are ordered and cited
 - Build citations on the server from the registry. Add a commit-pinned URL for known hosts such as GitHub
-- Review pass for flow, multi-file, and low-confidence answers: a separate model call compares claims with the cited code and returns unsupported claims and gaps. Send those back to the loop once
+- Review pass for flow, multi-file, and low-confidence answers: a separate model call compares claims with the cited code and returns unsupported claims and gaps. Send those back to the loop once. Skip this pass when review rounds are `0`; deterministic checks always run
 - If checks still fail, drop invalid citations, lower confidence, and state the limitation
 - `not_found` is accepted only after the agent has tried more than one search approach
 - Mark heuristic and inferred links in the prose. Describe behavior as read from source, since nothing is executed
@@ -462,7 +515,8 @@ These are settings. Tune them with Q12.
 - `conversations`: id, repo ids, pinned snapshots, timestamps
 - `queries`: id, conversation id, request, status, steps, result, evidence, usage, error, timestamps
 - Follow-ups receive recent turns, their citations, and the latest plan. Carry earlier evidence forward so it can be cited again. Condense old turns past a limit
-- A reply to a clarification resumes the same investigation. A plan revision produces a complete new plan
+- A reply to a clarification continues the same investigation from saved notes and evidence. A plan revision produces a complete new plan
+- Store history in a provider-neutral form, so a conversation continues after the provider changes
 - If a repo was re-ingested since the last turn, discard carried evidence and say so
 - Allow one running query per conversation, enforced in the database
 - Cap concurrent queries. On startup, mark leftover `queued` and `running` queries `failed`
@@ -485,6 +539,8 @@ These are settings. Tune them with Q12.
 - Score with deterministic checks first and an LLM judge with a fixed rubric second. Review a sample by hand
 - Compare against one-shot RAG (top hits, single model call) and against the loop without vector search
 - Inspect failing traces and fix the largest causes in tools, prompts, or indexing
+- Support `--limit` and resuming a stopped run. On the free tier, run a handful of questions and grade them by hand. The full comparison needs several hundred requests, so it requires a paid tier or a model with a larger quota
+- Record the provider, model, and budgets in every report
 - Document setup and example `curl` calls in `README.md`
 
 **Initial targets** (confirm in Q0):
