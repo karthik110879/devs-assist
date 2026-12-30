@@ -1,0 +1,150 @@
+# Rails. Answers were written by reading the source at this commit, not from search results.
+
+[repo]
+git_url = "https://github.com/basecamp/writebook.git"
+branch = "v1.5.1"
+commit = "d73a92f0e484ae5635d29c1ea0fe62a7f06c3975"
+
+[[questions]]
+id = "writebook-locate-1"
+kind = "locate"
+question = "Where do we decide which third-party video embeds are allowed in a book's content?"
+expected = [
+  "app/models/embed_provider.rb::EmbedProvider",
+  "app/models/html_scrubber.rb::HtmlScrubber.keep_node?",
+]
+facts = [
+  { text = "Once a provider table is configured, an iframe is kept only if a provider allows its src", evidence = "app/models/html_scrubber.rb:45-54" },
+  { text = "A provider match checks both the host and the path", evidence = "app/models/embed_provider.rb:221-223" },
+  { text = "The default providers are YouTube, Vimeo, Loom, and Google Maps", evidence = "app/models/embed_provider.rb:50-71" },
+  { text = "With nothing configured, embeds from any origin are allowed", evidence = "app/models/embed_provider.rb:3-6" },
+]
+
+[[questions]]
+id = "writebook-explain-1"
+kind = "explain"
+question = "How does the link that signs someone in on another device work?"
+expected = [
+  "app/models/user/transferable.rb::User::Transferable",
+  "app/controllers/sessions/transfers_controller.rb::Sessions::TransfersController.update",
+  "app/views/users/_transfer.html.erb",
+]
+facts = [
+  { text = "The link holds a signed user id that only works for transfers and expires after 4 hours", evidence = "app/models/user/transferable.rb:4-14" },
+  { text = "Opening it successfully starts a new session for an active user", evidence = "app/controllers/sessions/transfers_controller.rb:7-10" },
+  { text = "An invalid or expired link gets a bad request response", evidence = "app/controllers/sessions/transfers_controller.rb:11-13" },
+]
+
+[[questions]]
+id = "writebook-flow-1"
+kind = "flow"
+question = "What happens when an author edits a page, from typing in the editor to a saved revision?"
+expected = [
+  "app/javascript/controllers/autosave_controller.js",
+  "app/helpers/leaves_helper.rb::LeavesHelper.leafable_edit_form",
+  "app/controllers/leafables_controller.rb::LeafablesController.update",
+  "app/models/leaf/editable.rb::Leaf::Editable.edit",
+]
+facts = [
+  { text = "A change schedules an automatic save 3 seconds later", evidence = "app/javascript/controllers/autosave_controller.js:47-49" },
+  { text = "The update action calls edit on the leaf unless the write is stale", evidence = "app/controllers/leafables_controller.rb:36-41" },
+  { text = "A revision is recorded only if the content changes and the last edit is at least 10 minutes old", evidence = "app/models/leaf/editable.rb:21-27" },
+  { text = "Recording a revision keeps the old content on the edit and moves the leaf to a copy", evidence = "app/models/leaf/editable.rb:44-52" },
+]
+
+[[questions]]
+id = "writebook-flow-2"
+kind = "flow"
+question = "What happens when someone drags a page to a different place in the table of contents?"
+expected = [
+  "app/javascript/controllers/arrangement_controller.js",
+  "app/controllers/books/leaves/moves_controller.rb::Books::Leaves::MovesController.create",
+  "app/models/concerns/positionable.rb::Positionable.move_to_position",
+]
+facts = [
+  { text = "Dropping the item posts its new position and the selected ids", evidence = "app/javascript/controllers/arrangement_controller.js:350-361" },
+  { text = "The controller checks that the user can edit the book, then moves the leaves", evidence = "app/controllers/books/leaves/moves_controller.rb:4-9" },
+  { text = "The new score is placed between the scores of the neighbouring items", evidence = "app/models/concerns/positionable.rb:43-51" },
+  { text = "Scores are rebalanced after saving when the gap becomes too small", evidence = "app/models/concerns/positionable.rb:53-53" },
+]
+
+[[questions]]
+id = "writebook-usage-1"
+kind = "usage"
+question = "What calls `revoke_family`, and when?"
+expected = [
+  "app/models/oauth/refresh_token.rb::Oauth::RefreshToken.revoke_family",
+  "app/models/oauth/refresh_token/rotation.rb::Oauth::RefreshToken::Rotation.rotate!",
+  "app/models/oauth/authorization_code/redemption.rb::Oauth::AuthorizationCode::Redemption.refuse_reuse",
+  "app/controllers/oauth/revocations_controller.rb::Oauth::RevocationsController.create",
+]
+facts = [
+  { text = "Rotation calls it when a rotated token is reused outside the grace window", evidence = "app/models/oauth/refresh_token/rotation.rb:17-24" },
+  { text = "Code redemption calls it when an authorization code is used twice", evidence = "app/models/oauth/authorization_code/redemption.rb:46-49" },
+  { text = "The revocation endpoint calls it when the client revokes its refresh token", evidence = "app/controllers/oauth/revocations_controller.rb:9-11" },
+]
+
+[[questions]]
+id = "writebook-behavior-1"
+kind = "behavior"
+question = "What happens when an app sends a refresh token that was already used?"
+expected = [
+  "app/models/oauth/refresh_token/rotation.rb::Oauth::RefreshToken::Rotation.rotate!",
+  "app/models/oauth/refresh_token/rotation.rb::Oauth::RefreshToken::Rotation.successor_for_retry!",
+  "app/models/oauth/refresh_token.rb::Oauth::RefreshToken.revoke_families",
+]
+facts = [
+  { text = "Within one minute it counts as a retry and returns the token issued the first time", evidence = "app/models/oauth/refresh_token/rotation.rb:7-20" },
+  { text = "After that it counts as theft, so the whole token family is revoked and an error is raised", evidence = "app/models/oauth/refresh_token/rotation.rb:21-24" },
+  { text = "Revoking the family also revokes its access tokens", evidence = "app/models/oauth/refresh_token.rb:76-83" },
+]
+
+[[questions]]
+id = "writebook-rationale-1"
+kind = "rationale"
+question = "Why are some uploaded files sent as downloads instead of being shown in the browser?"
+expected = ["config/initializers/uploaded_script_guard.rb::UploadedScriptGuard"]
+facts = [
+  { text = "Uploads share the app's origin, so one served as JavaScript could run as the app's own script", evidence = "config/initializers/uploaded_script_guard.rb:1-6" },
+  { text = "Anything that is not a listed media or plain type gets a binary content type", evidence = "config/initializers/uploaded_script_guard.rb:16-27" },
+]
+
+[[questions]]
+id = "writebook-plan-1"
+kind = "plan"
+question = "Plan letting an editor restore an older version of a page from its history."
+expected = [
+  "app/controllers/pages/edits_controller.rb",
+  "app/views/pages/edits/show.html.erb",
+  "app/models/leaf/editable.rb::Leaf::Editable",
+  "app/models/edit.rb::Edit",
+  "config/routes.rb",
+]
+facts = [
+  { text = "The history screen only has a show action today, limited to editors", evidence = "app/controllers/pages/edits_controller.rb:4-17" },
+  { text = "The routes for page edits only allow show, so a restore route is needed", evidence = "config/routes.rb:69-73" },
+  { text = "Each revision keeps the content it replaced", evidence = "app/models/leaf/editable.rb:44-52" },
+  { text = "Restoring through edit can skip recording the current content if the last edit is recent", evidence = "app/models/leaf/editable.rb:12-27" },
+]
+
+[[questions]]
+id = "writebook-follow-up-1"
+kind = "follow_up"
+previous = "How does searching inside a book work?"
+question = "And how does that index stay up to date when a page changes?"
+expected = [
+  "app/models/leaf/searchable.rb::Leaf::Searchable.update_in_search_index",
+  "app/models/page.rb::Page.searchable_content",
+]
+facts = [
+  { text = "Callbacks after commit add, update, and remove the leaf's row in the index", evidence = "app/models/leaf/searchable.rb:4-7" },
+  { text = "Updating rewrites the row's title and content", evidence = "app/models/leaf/searchable.rb:81-88" },
+  { text = "A page is indexed as escaped plain text", evidence = "app/models/page.rb:11-18" },
+]
+
+[[questions]]
+id = "writebook-unanswerable-1"
+kind = "unanswerable"
+question = "How do readers pay for a book, and where are their card details handled?"
+expected = []
+facts = [{ text = "The app has no payment or checkout code; the README describes publishing books, not selling them", evidence = "README.md:3-7" }]
