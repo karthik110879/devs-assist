@@ -23,6 +23,24 @@
 
 ---
 
+## Status on December 31, 2026
+
+The code for Q0–Q12 is implemented and pushed. Q12 is not finished, and no real model has answered a question end to end yet, so answer quality is unmeasured.
+
+The open work waits for the Gemini free tier: 20 requests a day, with a reset at about 13:30 India time.
+
+| Open work | Tickets | Requests, without retries | Earliest day |
+| --- | --- | --- | --- |
+| `fastapi-locate-1`, `writebook-flow-1`, and `angular-unanswerable-1` with the agent and one-shot RAG | Q12 | up to 18 | December 31 |
+| `fastapi-plan-1` with the agent and one-shot RAG, then `fastapi-locate-1` and `writebook-flow-1` without vectors | Q12 | up to 19 | January 1 |
+| Grades reviewed by hand, causes of wrong or missing facts, and approved fixes | Q12 | none | January 1 |
+| A question and a follow-up through the running API, then the live plan test | Q10, Q11 | up to 18 | January 2 |
+| The live flow question and the live unanswerable question | Q8, Q9 | up to 10 | January 3 |
+| Affected questions again after a fix | Q12 | up to 27 | January 3 |
+| Report saved to `evals/reports/answers_sample.md`, and the status lines here updated | Q8–Q12 | none | January 3 |
+
+---
+
 ## What ingest gives us today
 
 - **Postgres**: `repositories` (with `commit_sha`, `status`, `last_ingested_at`) and `repo_files` (path, language, skip reason).
@@ -404,7 +422,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q6 – LLM provider factory
 
-**Status**: implemented. The live tool round trip passed on `gemini-4-hydrogen`. OpenAI and Anthropic are unverified live
+**Status**: implemented
+
+**Tested**: the live tool round trip passed on `gemini-4-hydrogen`
+
+**Still open**: OpenAI and Anthropic are unverified live until a key is available
 
 **Description**: One async chat-with-tools interface over Gemini, OpenAI, and Anthropic.
 
@@ -478,7 +500,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q8 – Investigation loop
 
-**Status**: implemented and tested with scripted replies. A real model has used the loop for a plan (see Q10), but the two live questions have not been answered yet. Run `pytest -m live_llm tests/live/test_investigation.py`
+**Status**: implemented
+
+**Tested**: with scripted replies. A real model has used the loop for a plan (see Q10)
+
+**Still open**: the two live questions have not been answered yet. Run `pytest -m live_llm tests/live/test_investigation.py`
 
 **Description**: The loop that turns a question into researched evidence.
 
@@ -525,7 +551,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q9 – Grounded answers and citations
 
-**Status**: implemented and tested with scripted replies. The live questions are still open, because Gemini returned `503` on every attempt at them (`pytest -m live_llm tests/live/test_investigation.py`)
+**Status**: implemented
+
+**Tested**: with scripted replies
+
+**Still open**: the two live questions, because Gemini returned `503` on every attempt at them (`pytest -m live_llm tests/live/test_investigation.py`)
 
 **Description**: Make sure what the answer claims is backed by code the agent saw.
 
@@ -568,7 +598,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q10 – Planning loop
 
-**Status**: implemented and tested with scripted replies, and with scripted plans on the three evaluation repos. `gemini-4-hydrogen` wrote a valid plan for the Rails fixture in two requests and 18 seconds, in `plan` mode and without a review. The full live test in `auto` mode has not passed: two requests did not return in time, and the run ended with an unfinished plan. Repeat `pytest -m live_llm tests/live/test_investigation.py`
+**Status**: implemented
+
+**Tested**: with scripted replies, and with scripted plans on the three evaluation repos. `gemini-4-hydrogen` wrote a valid plan for the Rails fixture in two requests and 18 seconds, in `plan` mode and without a review
+
+**Still open**: the full live test in `auto` mode has not passed: two requests did not return in time, and the run ended with an unfinished plan. Repeat `pytest -m live_llm tests/live/test_investigation.py`
 
 **Description**: Produce a plan another engineer could implement.
 
@@ -618,7 +652,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q11 – Conversations and query API
 
-**Status**: implemented and tested with scripted replies. The storage is also tested on the real Postgres. A question and a follow-up on a real model are still open, and run together with the Q12 sample
+**Status**: implemented
+
+**Tested**: with scripted replies. The storage is also tested on the real Postgres
+
+**Still open**: a question and a follow-up on a real model, through the running API
 
 **Description**: Expose the system over HTTP and support follow-ups.
 
@@ -666,7 +704,11 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q12 – End-to-end evaluation and tuning
 
-**Status**: the evaluation is implemented and tested with scripted replies. The sample on a real model, its grades, and the tuning are still open
+**Status**: code implemented, real evaluation still open
+
+**Tested**: with scripted replies
+
+**Still open**: the sample on a real model, its reviewed grades, the tuning, and the saved report
 
 **Description**: Prove answer quality on real repos and tune against it.
 
@@ -686,6 +728,9 @@ These are settings. Every model request counts toward the request cap, including
 - A run belongs to one model, one set of limits, and one version of the prompts and tools. Mixing them is refused
 - A provider or quota failure is not a result. It is kept in the trace, and the question is asked again
 - A follow-up is asked after its earlier question, with the memory of that turn. Only the follow-up is scored
+- If a request stalls midway, the agent still answers from its notes. That counts as a result, because a user would get the same, and the report counts it under "No reply"
+- The judge never replaces a grade made by hand. If the answer has changed since, the report shows that grade as outdated
+- `--report-only` builds the report from saved results and asks nothing. It also works after prompts, limits, or the model have changed, so the first scores can still be reported after a fix
 - Clarifying questions are off, because nobody is there to answer them
 - The judge does not see the mode. It must grade every fact exactly once, otherwise the answer stays ungraded. It has only been tested with scripted replies
 - A plan says "no callers recorded" when nothing uses the code, because the graph misses dynamic calls
