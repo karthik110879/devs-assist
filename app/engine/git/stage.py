@@ -90,5 +90,5 @@ async def _mark_clone_failed(
     await update_job_repo_stage(pool, job_id, repo_id, "failed", error=error)
     await update_repo_status(pool, repo_id, "failed", error=error)
     if not keep_workspace:
-        remove_workspace(dest)
+        await asyncio.to_thread(remove_workspace, dest)
     logger.warning("Clone failed for job_id=%s repo_id=%s", job_id, repo_id)

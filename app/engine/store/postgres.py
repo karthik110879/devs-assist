@@ -20,6 +20,7 @@ REPO_STAGES = (
     "failed",
 )
 JOB_STATUSES = ("queued", "ready", "partial", "failed")
+SUCCESS_STAGES = ("writing_graph", "ready")
 
 
 def require_pool(pool: Pool | None) -> Pool:
@@ -229,6 +230,24 @@ async def update_job_repo_stage(
             None if counts is None else json.dumps(counts),
             error,
         )
+
+
+async def finalize_ingest_job(pool: Pool | None, job_id: UUID) -> None:
+    job = await get_job(pool, job_id)
+    if job is None:
+        return
+    stages = [repo["stage"] for repo in job["repos"]]
+    if any(stage not in SUCCESS_STAGES and stage != "failed" for stage in stages):
+        status = "failed"
+    elif stages and all(stage in SUCCESS_STAGES for stage in stages):
+        status = "ready"
+    elif stages and all(stage == "failed" for stage in stages):
+        status = "failed"
+    elif stages:
+        status = "partial"
+    else:
+        status = "failed"
+    await update_job_status(pool, job_id, status)
 
 
 async def update_job_status(

@@ -1,4 +1,5 @@
 import asyncio
+from uuid import UUID
 
 import pytest
 from fake_postgres import FakePostgresPool
@@ -6,6 +7,7 @@ from fake_postgres import FakePostgresPool
 from app.engine.store.errors import PostgresUnavailable
 from app.engine.store.postgres import (
     create_ingest_job,
+    finalize_ingest_job,
     get_job,
     get_repo,
     list_repos,
@@ -51,6 +53,63 @@ def test_create_job_advance_stage_and_read_back() -> None:
     assert updated_backend["stage"] == "cloning"
     assert updated_repo is not None
     assert updated_repo["status"] == "cloning"
+
+
+def _two_repo_job() -> tuple[FakePostgresPool, UUID, dict[str, UUID]]:
+    pool = FakePostgresPool()
+    job_id = asyncio.run(
+        create_ingest_job(
+            pool,
+            [
+                {"git_url": "https://github.com/org/backend.git", "name": "backend"},
+                {"git_url": "https://github.com/org/frontend.git", "name": "frontend"},
+            ],
+        )
+    )
+    job = asyncio.run(get_job(pool, job_id))
+    assert job is not None
+    return pool, job_id, {repo["name"]: repo["repo_id"] for repo in job["repos"]}
+
+
+def test_finalize_ingest_job_ready_partial_and_failed() -> None:
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "writing_graph"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "writing_graph"))
+    asyncio.run(finalize_ingest_job(pool, job_id))
+    ready = asyncio.run(get_job(pool, job_id))
+    assert ready is not None
+    assert ready["status"] == "ready"
+    assert ready["error"] is None
+
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "writing_graph"))
+    asyncio.run(
+        update_job_repo_stage(pool, job_id, ids["frontend"], "failed", error="Clone failed")
+    )
+    asyncio.run(finalize_ingest_job(pool, job_id))
+    partial = asyncio.run(get_job(pool, job_id))
+    assert partial is not None
+    assert partial["status"] == "partial"
+
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(
+        update_job_repo_stage(pool, job_id, ids["backend"], "failed", error="Clone failed")
+    )
+    asyncio.run(
+        update_job_repo_stage(pool, job_id, ids["frontend"], "failed", error="Clone failed")
+    )
+    asyncio.run(finalize_ingest_job(pool, job_id))
+    failed = asyncio.run(get_job(pool, job_id))
+    assert failed is not None
+    assert failed["status"] == "failed"
+
+    pool, job_id, ids = _two_repo_job()
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["backend"], "cloning"))
+    asyncio.run(update_job_repo_stage(pool, job_id, ids["frontend"], "writing_graph"))
+    asyncio.run(finalize_ingest_job(pool, job_id))
+    unfinished = asyncio.run(get_job(pool, job_id))
+    assert unfinished is not None
+    assert unfinished["status"] == "failed"
 
 
 def test_create_ingest_job_requires_pool() -> None:

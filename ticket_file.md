@@ -28,6 +28,7 @@ Already in place:
 - Ticket I7 in-memory `DEFINES`, `IMPORTS`, `INHERITS`, and `CALLS` edges in `app/engine/resolve/`
 - Ticket I8 in-memory function, class, and module chunks in `app/engine/chunk/`
 - Ticket I9 Neo4j graph writer in `app/engine/graph/`
+- Ticket I10 pipeline orchestrator and job status rollup in `app/engine/pipeline.py`
 
 Not in place:
 
@@ -343,7 +344,9 @@ Rules:
 
 ## Ticket I10 – Pipeline orchestrator
 
-**Description**: Run the full ingest for each repo in a job and keep Postgres status current.
+**Status**: implemented
+
+**Description**: Run the full ingest for each repo in a job and keep Postgres status current. I10 stops at `writing_graph`. I11 still owns embeddings and repo `ready`. Job `ready` means every repo reached the current success stage.
 
 **Tasks**:
 
@@ -424,8 +427,8 @@ Work stays on `feature/repo-ingestion`. Plan and implement one ticket at a time.
 3. I2 Neo4j schema (implemented)
 4. I3 API (implemented)
 5. I4 clone (implemented)
-6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 graph write (implemented); next is I10
-7. I10 orchestrator
+6. I5 filter → I6 parse → I7 resolve → I8 chunk → I9 graph write → I10 orchestrator (implemented); next is I12
+7. I10 orchestrator (implemented)
 8. I12 re-ingest, delete, safety
 9. I11 embeddings (required before a repo can be `ready`)
 10. I13 tests throughout, with a final fixture proof

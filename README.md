@@ -2,7 +2,7 @@
 
 Foundation for a service that will later index git repositories into Neo4j and answer questions about code. This repository currently contains the application skeleton: configuration, logging, Neo4j and Postgres connectors, and health checks.
 
-Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, and write each repo graph in the background. A successful repo stops at `writing_graph`. Neo4j must be configured for that stage.
+Ingest is the current work. Ticket I0 froze the ingest contract below, and the language list now includes Rails, Angular, and React source. Postgres catalog tables and the Neo4j graph schema are created on startup when those databases are connected. The ingest HTTP routes create job and catalog rows, then clone, filter, parse, resolve, chunk, and write each repo graph in the background. A successful repo stops at `writing_graph`. The pipeline then sets the job to `ready`, `partial`, or `failed`. Neo4j must be configured for the graph stage.
 
 ## Architecture
 
@@ -35,7 +35,7 @@ This slice accepts public HTTPS Git URLs only. Users, Git accounts, private-repo
 - `GET /api/v1/repos/{repo_id}` — one repo
 - `DELETE /api/v1/repos/{repo_id}` — Postgres catalog rows for that `repo_id`. Neo4j node delete lands with the later re-ingest and safety ticket.
 
-These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, splits the code into chunks, and writes the graph. A successful repo stays at stage `writing_graph`. If Neo4j is not configured, `POST /ingest` still returns `202`, and that repo fails at graph write with `Neo4j is not configured`.
+These routes need Postgres. If Postgres is not configured they return `503` with the existing error shape. `POST` writes job rows and returns immediately. A background task then clones each repo into `data/workspaces/{job_id}/{repo_id}/`, stores the commit SHA, walks the clone to drop noise, parses the kept files, resolves in-repo relationships, splits the code into chunks, and writes the graph. A successful repo stays at stage `writing_graph`. After the pipeline, job status is `ready` if every repo reached that success stage, `partial` if some failed, and `failed` if all failed. If Neo4j is not configured, `POST /ingest` still returns `202`, and that repo fails at graph write with `Neo4j is not configured`.
 
 Rules:
 
@@ -61,7 +61,7 @@ Rules:
 
 Per-repo stages: `queued` → `cloning` → `filtering` → `parsing` → `resolving` → `chunking` → `writing_graph` → `embedding` → `ready` | `failed`
 
-Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail. A repo is `ready` only after embeddings are stored.
+Job status: `ready` if all repos succeed, `partial` if some fail, `failed` if all fail. Until embeddings land, a successful repo counts as success at `writing_graph`. A repo is `ready` only after embeddings are stored.
 
 ### Storage split
 
