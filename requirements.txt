@@ -5,6 +5,10 @@ neo4j==6.4.1
 certifi==2026.11.20
 asyncpg==0.32.0
 pathspec==1.1.1
+regex==2026.12.32
 tree-sitter==0.25.2
 tree-sitter-language-pack==2.3.0
 sentence-transformers==6.3.0
+google-genai==3.12.0
+openai==3.76.1
+anthropic==2.25.0

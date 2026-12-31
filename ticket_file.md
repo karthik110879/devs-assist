@@ -448,11 +448,10 @@ Each plan should name files under `app/modules/ingest/`, `app/engine/`, connecto
 
 ## Later slices (do not plan with ingest)
 
+Retrieval, answering, and planning are now ticketed in `retrieval_ticket_file.md` (Q0–Q12), on branch `feature/code-retrieval`.
+
 These remain after ingest is `ready`:
 
-- Hybrid vector + graph retrieval and `POST /api/v1/query`
-- Multi-repo query scoping and comparison
-- Prompting, citations, LLM answers
-- Demo UI and evaluation questions
-- Plan / implement / PR / QA test-case generation
+- Demo UI
+- Implementing plans, opening PRs, and generating QA test cases
 - Auth, webhooks, incremental indexing, compiler-grade call graphs, cross-repo linking

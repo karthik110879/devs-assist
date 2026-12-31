@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from app.connectors.base import Connector, ConnectorNotConfigured
+from app.connectors.llm.connector import LLMConnector
 from app.connectors.neo4j import Neo4jConnector
 from app.connectors.postgres import PostgresConnector
 from app.core.config import Settings
@@ -56,5 +57,7 @@ class ConnectorRegistry:
 def build_registry(settings: Settings) -> ConnectorRegistry:
     registry = ConnectorRegistry()
     registry.register(Neo4jConnector(settings))
-    registry.register(PostgresConnector(settings))
+    postgres = PostgresConnector(settings)
+    registry.register(postgres)
+    registry.register(LLMConnector(settings, postgres))
     return registry

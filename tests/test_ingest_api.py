@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_neo4j, get_postgres
 from app.engine.graph.schema import file_node_id, repo_node_id
 from app.engine.store.postgres import list_repo_files, upsert_repo_file
+from app.engine.store.sources import SourceFile, list_repo_sources, replace_repo_sources
 from app.main import create_app
 
 
@@ -229,6 +230,10 @@ def test_delete_removes_graph_files_and_workspaces(ingest_client: TestClient) ->
         )
     )
 
+    source = SourceFile("app.py", "code", "python", 1, "a = 1\n")
+    for repo_id in (backend_id, frontend_id):
+        asyncio.run(replace_repo_sources(ingest_client.pool, UUID(repo_id), [source]))
+
     workspace = Path("data/workspaces")
     leftover = workspace / "old-job" / backend_id
     current = workspace / job_id / backend_id
@@ -249,6 +254,8 @@ def test_delete_removes_graph_files_and_workspaces(ingest_client: TestClient) ->
     assert {node["repo_id"] for node in ingest_client.driver.nodes} == {frontend_id}
     assert asyncio.run(list_repo_files(ingest_client.pool, UUID(backend_id))) == []
     assert asyncio.run(list_repo_files(ingest_client.pool, UUID(frontend_id)))
+    assert asyncio.run(list_repo_sources(ingest_client.pool, UUID(backend_id))) == []
+    assert asyncio.run(list_repo_sources(ingest_client.pool, UUID(frontend_id)))
     assert not leftover.exists()
     assert not current.exists()
     assert other.is_dir()

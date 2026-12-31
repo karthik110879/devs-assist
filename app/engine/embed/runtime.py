@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Any
 
 from app.engine.embed.errors import EmbeddingDimensionError, EmbeddingModelError
@@ -7,6 +8,7 @@ logger = logging.getLogger(__name__)
 
 ENCODE_BATCH = 32
 _MODELS: dict[str, Any] = {}
+_LOAD_LOCK = threading.Lock()
 
 
 class SentenceTransformerEmbedder:
@@ -35,13 +37,15 @@ class SentenceTransformerEmbedder:
 
 def load_embedder(model_name: str, dimensions: int) -> SentenceTransformerEmbedder:
     try:
-        model = _MODELS.get(model_name)
-        if model is None:
-            from sentence_transformers import SentenceTransformer
+        # Loading takes seconds, so a second caller waits instead of loading its own copy.
+        with _LOAD_LOCK:
+            model = _MODELS.get(model_name)
+            if model is None:
+                from sentence_transformers import SentenceTransformer
 
-            logger.info("Loading embedding model")
-            model = SentenceTransformer(model_name)
-            _MODELS[model_name] = model
+                logger.info("Loading embedding model")
+                model = SentenceTransformer(model_name)
+                _MODELS[model_name] = model
         model_dimensions = int(model.get_embedding_dimension())
     except EmbeddingDimensionError:
         raise

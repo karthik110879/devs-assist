@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
+import pytest
 from fake_embed import FakeEmbedder
 from fake_neo4j import FakeNeo4jDriver
 from fake_postgres import FakePostgresPool
@@ -9,12 +10,14 @@ from fake_postgres import FakePostgresPool
 from app.engine.chunk.chunker import chunk_repo
 from app.engine.chunk.model import ChunkResult
 from app.engine.embed.errors import EmbeddingModelError
-from app.engine.embed.query import query_repo_chunks
 from app.engine.embed.stage import run_embed_stage
+from app.engine.graph.nodes import get_repo_index
+from app.engine.graph.schema import INDEX_VERSION
 from app.engine.graph.writer import write_repo_graph
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
 from app.engine.resolve.resolver import resolve_repo
+from app.engine.retrieval.index import search_chunks_by_vector
 from app.engine.store.postgres import (
     create_ingest_job,
     get_job,
@@ -106,6 +109,39 @@ def test_embed_stage_sets_ready_and_stores_vectors() -> None:
     assert row["counts"]["embeddings_written"] == len(chunked.chunks)
     assert chunks
     assert all(len(node["embedding"]) == 384 for node in chunks)
+    index = asyncio.run(get_repo_index(driver, "neo4j", str(repo_id)))
+    assert index is not None
+    assert index["embedding_model"] == "fake"
+    assert index["index_version"] == INDEX_VERSION
+
+
+def test_embedding_model_write_failure_prevents_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _boom(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.engine.embed.stage.write_embedding_model", _boom)
+    pool = FakePostgresPool()
+    job_id, ids = _create_job(pool, "backend")
+    repo_id = ids["backend"]
+    driver = FakeNeo4jDriver()
+    chunked = _prepare_graph(pool, job_id, repo_id, driver)
+
+    asyncio.run(
+        run_embed_stage(
+            pool,
+            job_id,
+            {repo_id: chunked},
+            driver=driver,
+            database="neo4j",
+            model_name="fake",
+            dimensions=384,
+            embedder=FakeEmbedder(),
+        )
+    )
+
+    row = _job_repos(pool, job_id)["backend"]
+    assert row["stage"] == "failed"
+    assert row["job_repo_error"] == "Embedding failed"
 
 
 def test_vector_query_returns_only_one_repo() -> None:
@@ -131,7 +167,7 @@ def test_vector_query_returns_only_one_repo() -> None:
 
     query = embedder.embed_texts([chunked[ids["backend"]].chunks[0].text])[0]
     hits = asyncio.run(
-        query_repo_chunks(driver, "neo4j", str(ids["backend"]), query, limit=10)
+        search_chunks_by_vector(driver, "neo4j", str(ids["backend"]), query, limit=10)
     )
     assert hits
     assert {hit["repo_id"] for hit in hits} == {str(ids["backend"])}

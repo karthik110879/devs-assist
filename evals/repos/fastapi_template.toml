@@ -1,0 +1,158 @@
+# Python and React. Answers were written by reading the source at this commit, not from search results.
+
+[repo]
+git_url = "https://github.com/fastapi/full-stack-fastapi-template.git"
+branch = "0.12.0"
+commit = "84c5a9e11a9e58262599e3d772f5386924e02ca7"
+
+[[questions]]
+id = "fastapi-locate-1"
+kind = "locate"
+question = "Where are passwords hashed and checked?"
+expected = [
+  "backend/app/core/security.py::get_password_hash",
+  "backend/app/core/security.py::verify_password",
+]
+facts = [
+  { text = "Both functions use one password hasher that supports Argon2 and bcrypt", evidence = "backend/app/core/security.py:11-16" },
+  { text = "Checking a password can also return an updated hash", evidence = "backend/app/core/security.py:29-32" },
+]
+
+[[questions]]
+id = "fastapi-locate-2"
+kind = "locate"
+question = "Where does the UI keep normal users away from the admin page?"
+expected = [
+  "frontend/src/routes/_layout/admin.tsx",
+  "frontend/src/components/Sidebar/AppSidebar.tsx::AppSidebar",
+]
+facts = [
+  { text = "The admin route loads the current user and redirects anyone who is not a superuser", evidence = "frontend/src/routes/_layout/admin.tsx:20-29" },
+  { text = "The sidebar only adds the Admin link for superusers", evidence = "frontend/src/components/Sidebar/AppSidebar.tsx:23-25" },
+]
+
+[[questions]]
+id = "fastapi-explain-1"
+kind = "explain"
+question = "How does resetting a forgotten password work?"
+expected = [
+  "backend/app/api/routes/login.py::recover_password",
+  "backend/app/api/routes/login.py::reset_password",
+  "backend/app/utils.py::generate_password_reset_token",
+  "backend/app/utils.py::verify_password_reset_token",
+  "frontend/src/routes/recover-password.tsx",
+  "frontend/src/routes/reset-password.tsx",
+]
+facts = [
+  { text = "Asking for a reset emails a link with a signed token, if the user exists", evidence = "backend/app/api/routes/login.py:54-74" },
+  { text = "The response is the same whether or not the email is registered", evidence = "backend/app/api/routes/login.py:60-61" },
+  { text = "The token expires after a configured time, 48 hours by default", evidence = "backend/app/core/config.py:57-57" },
+  { text = "Resetting checks the token, then saves the new password", evidence = "backend/app/api/routes/login.py:78-97" },
+]
+
+[[questions]]
+id = "fastapi-flow-1"
+kind = "flow"
+question = "What happens when someone signs up, from the form to the database row?"
+expected = [
+  "frontend/src/routes/signup.tsx::SignUp",
+  "frontend/src/hooks/useAuth.ts::useAuth",
+  "backend/app/api/routes/users.py::register_user",
+  "backend/app/crud.py::create_user",
+]
+facts = [
+  { text = "The form drops the password confirmation and submits the rest", evidence = "frontend/src/routes/signup.tsx:74-80" },
+  { text = "The auth hook calls the register endpoint and then goes to the login page", evidence = "frontend/src/hooks/useAuth.ts:29-39" },
+  { text = "The endpoint rejects an email that is already registered", evidence = "backend/app/api/routes/users.py:151-156" },
+  { text = "The user is saved with a hashed password", evidence = "backend/app/crud.py:10-17" },
+]
+
+[[questions]]
+id = "fastapi-usage-1"
+kind = "usage"
+question = "Which endpoints depend on `get_current_active_superuser`?"
+expected = [
+  "backend/app/api/deps.py::get_current_active_superuser",
+  "backend/app/api/routes/users.py::read_users",
+  "backend/app/api/routes/users.py::create_user",
+  "backend/app/api/routes/users.py::update_user",
+  "backend/app/api/routes/users.py::delete_user",
+  "backend/app/api/routes/login.py::recover_password_html_content",
+  "backend/app/api/routes/utils.py::test_email",
+]
+facts = [
+  { text = "Listing and creating users need it", evidence = "backend/app/api/routes/users.py:32-57" },
+  { text = "Updating a user needs it", evidence = "backend/app/api/routes/users.py:182-187" },
+  { text = "Deleting a user needs it", evidence = "backend/app/api/routes/users.py:214-215" },
+  { text = "Previewing the password recovery email needs it", evidence = "backend/app/api/routes/login.py:100-105" },
+  { text = "Sending a test email needs it", evidence = "backend/app/api/routes/utils.py:11-16" },
+]
+
+[[questions]]
+id = "fastapi-overview-1"
+kind = "overview"
+question = "How is this project laid out, and what are the backend and frontend built with?"
+expected = [
+  "README.md",
+  "backend/pyproject.toml",
+  "frontend/package.json",
+  "backend/app/main.py",
+  "backend/app/api/main.py",
+]
+facts = [
+  { text = "The backend uses FastAPI, SQLModel, and PostgreSQL, and the frontend uses React", evidence = "README.md:9-14" },
+  { text = "The backend serves the API and the built frontend from one app", evidence = "backend/app/main.py:35-36" },
+  { text = "The API has routers for login, users, utils, and items", evidence = "backend/app/api/main.py:6-10" },
+]
+
+[[questions]]
+id = "fastapi-behavior-1"
+kind = "behavior"
+question = "What happens when a request arrives with an expired login token?"
+expected = [
+  "backend/app/api/deps.py::get_current_user",
+  "frontend/src/main.tsx::handleApiError",
+]
+facts = [
+  { text = "Decoding fails and the API answers 403", evidence = "backend/app/api/deps.py:31-40" },
+  { text = "The frontend removes the token and goes to the login page on a 401 or 403", evidence = "frontend/src/main.tsx:22-30" },
+]
+
+[[questions]]
+id = "fastapi-rationale-1"
+kind = "rationale"
+question = "Why does login still check a password when the email isn't registered?"
+expected = ["backend/app/crud.py::authenticate"]
+facts = [
+  { text = "It keeps response times similar, so timing does not reveal which emails exist", evidence = "backend/app/crud.py:47-51" },
+  { text = "It checks against a fixed dummy hash", evidence = "backend/app/crud.py:40-42" },
+]
+
+[[questions]]
+id = "fastapi-plan-1"
+kind = "plan"
+question = "Plan adding a due date to items, in the API and in the UI."
+expected = [
+  "backend/app/models.py::ItemBase",
+  "backend/app/models.py::ItemUpdate",
+  "frontend/src/components/Items/AddItem.tsx",
+  "frontend/src/components/Items/EditItem.tsx",
+  "frontend/src/components/Items/columns.tsx",
+]
+facts = [
+  { text = "A field on the base item model reaches the create, table, and public models", evidence = "backend/app/models.py:73-107" },
+  { text = "The update model lists its fields separately, so it needs the field too", evidence = "backend/app/models.py:84-87" },
+  { text = "Tables are created by Alembic migrations, so a new migration is needed", evidence = "backend/app/core/db.py:16-18" },
+  { text = "The add form needs a new field in its schema", evidence = "frontend/src/components/Items/AddItem.tsx:33-36" },
+  { text = "The edit form needs a new field in its schema", evidence = "frontend/src/components/Items/EditItem.tsx:33-36" },
+  { text = "The table needs a new column", evidence = "frontend/src/components/Items/columns.tsx:34-73" },
+]
+
+[[questions]]
+id = "fastapi-unanswerable-1"
+kind = "unanswerable"
+question = "Which background queue sends the emails, and how are failed jobs retried?"
+expected = []
+facts = [
+  { text = "There is no queue; emails are sent directly while the request is handled", evidence = "backend/app/utils.py:33-56" },
+]

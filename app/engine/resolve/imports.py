@@ -7,11 +7,15 @@ from dataclasses import dataclass, field
 from app.engine.parse.model import RawImport
 
 JS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+JS_ROOT_ALIASES = ("@/", "~/")
 RUBY_LOAD_DIRS = ("lib", "spec", "test")
+DEFAULT_EXPORT = "default"
 
 _PYTHON_FROM = re.compile(r"from\s*([.\w]+)\s+import\b\s*(.+)", re.DOTALL)
 _JS_SPECIFIER = re.compile(r"""(?:\bfrom|\brequire\s*\(|^import)\s*(['"])(.+?)\1""")
 _JS_CLAUSE = re.compile(r"""import\s*(?:type\s+)?(.*?)\s*from\s*['"]""", re.DOTALL)
+_JS_EXPORT = re.compile(r"""export\s*(?:type\s+)?(.*?)\s*from\s*['"]""", re.DOTALL)
+_JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 _RUBY_REQUIRE = re.compile(r"""(require_relative|require|load)[\s(]+(['"])([^'"]+)\2""")
 
 
@@ -31,6 +35,9 @@ class FileImport:
     targets: dict[str, str | None] = field(default_factory=dict)
     names: list[ImportedName] = field(default_factory=list)
     wildcard_paths: list[str] = field(default_factory=list)
+    # Names this file passes on from another file, under the name it exports.
+    exports: list[ImportedName] = field(default_factory=list)
+    star_exports: list[str] = field(default_factory=list)
 
 
 def read_import(item: RawImport, family: str, paths: Collection[str]) -> FileImport:
@@ -119,34 +126,60 @@ def _read_js(item: RawImport, paths: Collection[str]) -> FileImport:
     path = _js_path(module, item.file_path, paths)
     found = FileImport(targets={module: path})
 
+    export = _JS_EXPORT.match(item.text)
+    if export is not None:
+        _read_js_export(_JS_COMMENT.sub("", export.group(1)).strip(), path, found)
+        return found
     clause_match = _JS_CLAUSE.match(item.text)
     if clause_match is None:
         return found
-    clause = re.sub(r"/\*.*?\*/|//[^\n]*", "", clause_match.group(1), flags=re.DOTALL).strip()
+    clause = _JS_COMMENT.sub("", clause_match.group(1)).strip()
     namespace = re.search(r"\*\s*as\s+([\w$]+)", clause)
     if namespace is not None:
         found.names.append(ImportedName(namespace.group(1), path, None))
     default = re.match(r"[\w$]+", clause)
     if default is not None:
-        found.names.append(ImportedName(default.group(), path, default.group()))
+        found.names.append(ImportedName(default.group(), path, DEFAULT_EXPORT))
     named = re.search(r"\{(.*)\}", clause, re.DOTALL)
     if named is not None:
-        for name, local in _aliases(re.sub(r"\btype\s+(?=[\w$])", "", named.group(1))):
-            symbol = (local or name) if name == "default" else name
-            found.names.append(ImportedName(local or name, path, symbol))
+        for name, local in _aliases(_without_type(named.group(1))):
+            found.names.append(ImportedName(local or name, path, name))
     return found
 
 
+def _read_js_export(clause: str, path: str | None, found: FileImport) -> None:
+    namespace = re.fullmatch(r"\*\s*as\s+([\w$]+)", clause)
+    if namespace is not None:
+        found.exports.append(ImportedName(namespace.group(1), path, None))
+    elif clause == "*" and path is not None:
+        found.star_exports.append(path)
+    for name, exported in _aliases(_without_type(clause.strip("{} \n"))) if "{" in clause else []:
+        found.exports.append(ImportedName(exported or name, path, name))
+
+
+def _without_type(names: str) -> str:
+    return re.sub(r"\btype\s+(?=[\w$])", "", names)
+
+
 def _js_path(module: str, importer: str, paths: Collection[str]) -> str | None:
+    if module.startswith(JS_ROOT_ALIASES):
+        # The alias is set in build config. It almost always means the app root or its `src/`.
+        for root in _ancestors(posixpath.dirname(importer)):
+            for base in (posixpath.join(root, "src"), root, posixpath.join(root, "app")):
+                path = _js_file(posixpath.join(base, module[2:]), paths)
+                if path is not None:
+                    return path
+        return None
     if module.startswith("."):
-        base = _join_inside_repo(posixpath.dirname(importer), module)
+        base = join_inside_repo(posixpath.dirname(importer), module)
     elif "/" in module and not module.startswith("@"):
-        base = _join_inside_repo("", module)
+        base = join_inside_repo("", module)
     else:
         return None
-    if base is None:
-        return None
+    return None if base is None else _js_file(base, paths)
 
+
+def _js_file(base: str, paths: Collection[str]) -> str | None:
     candidates = [base]
     candidates.extend(f"{base}{extension}" for extension in JS_EXTENSIONS)
     candidates.extend(posixpath.join(base, f"index{extension}") for extension in JS_EXTENSIONS)
@@ -172,12 +205,12 @@ def _read_ruby(item: RawImport, paths: Collection[str]) -> FileImport:
 def _ruby_path(method: str, module: str, importer: str, paths: Collection[str]) -> str | None:
     folder = posixpath.dirname(importer)
     if method == "require_relative":
-        bases = [_join_inside_repo(folder, module)]
+        bases = [join_inside_repo(folder, module)]
     elif method == "load" or module.startswith("."):
-        bases = [_join_inside_repo("", module)]
+        bases = [join_inside_repo("", module)]
     else:
         bases = [
-            _join_inside_repo(posixpath.join(root, load_dir), module)
+            join_inside_repo(posixpath.join(root, load_dir), module)
             for root in _ancestors(folder)
             for load_dir in RUBY_LOAD_DIRS
         ]
@@ -211,7 +244,7 @@ def _ancestors(folder: str) -> list[str]:
     return found
 
 
-def _join_inside_repo(folder: str, relative: str) -> str | None:
+def join_inside_repo(folder: str, relative: str) -> str | None:
     joined = posixpath.normpath(posixpath.join(folder, relative))
     if joined == ".":
         return ""

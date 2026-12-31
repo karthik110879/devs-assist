@@ -13,3 +13,8 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+addopts = "-m 'not live and not live_llm'"
+markers = [
+    "live: needs the Neo4j instance configured in .env",
+    "live_llm: spends real LLM quota using the key in .env",
+]

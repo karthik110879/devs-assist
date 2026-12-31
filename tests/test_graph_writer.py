@@ -9,7 +9,7 @@ from app.engine.chunk.chunker import chunk_repo
 from app.engine.chunk.model import ChunkResult
 from app.engine.graph.errors import Neo4jUnavailable
 from app.engine.graph.nodes import count_repo_nodes, list_repo_nodes
-from app.engine.graph.schema import repo_node_id
+from app.engine.graph.schema import INDEX_VERSION, repo_node_id
 from app.engine.graph.writer import write_repo_graph
 from app.engine.parse.model import ParseResult
 from app.engine.parse.parser import parse_file
@@ -122,6 +122,66 @@ def test_file_and_symbol_nodes_omit_source_text() -> None:
         if "Repo" in node["labels"]:
             assert node["id"] == repo_node_id(str(REPO_A))
             assert node["git_url"]
+            assert node["index_version"] == INDEX_VERSION
+
+
+def test_search_properties_hold_split_names_and_leave_chunk_text_unchanged() -> None:
+    source = (
+        "class UserPage:\n"
+        "    def loadUserProfile(self):\n"
+        "        return fetch_user(self.id)\n"
+    )
+    parsed = ParseResult(files=[parse_file(str(REPO_A), "app/user_page.py", source, "python")])
+    chunked = chunk_repo(parsed, 800)
+    driver = FakeNeo4jDriver()
+    asyncio.run(
+        write_repo_graph(
+            driver, "neo4j", _repo(REPO_A, "web"), resolve_repo(parsed), chunked, {}
+        )
+    )
+
+    names = {node["name"]: node["search_name"] for node in driver.nodes if "search_name" in node}
+    assert names == {
+        "user_page.py": "app user_page user page py",
+        "UserPage": "UserPage User Page",
+        "loadUserProfile": "UserPage User Page loadUserProfile load User Profile",
+    }
+    chunk = next(node for node in driver.nodes if node.get("kind") == "function")
+    assert chunk["search_text"].startswith(
+        "app user_page user page py UserPage User Page loadUserProfile load User Profile "
+    )
+    assert "fetch_user fetch user" in chunk["search_text"]
+    assert chunk["text"] == next(item.text for item in chunked.chunks if item.id == chunk["id"])
+
+
+def test_references_keep_each_via_and_types_keep_their_declaration() -> None:
+    source = (
+        "import { x } from './x';\n"
+        "export interface Props { a: string }\n"
+        "const Row = () => null;\n"
+        "export const Page = () => <Row a={Row} />;\n"
+    )
+    parsed = ParseResult(files=[parse_file(str(REPO_A), "page.tsx", source, "tsx")])
+    resolved = resolve_repo(parsed)
+    page = f"{REPO_A}:page.tsx::Page"
+    resolved.unresolved_names[page] = ["load"]
+    driver = FakeNeo4jDriver()
+    asyncio.run(
+        write_repo_graph(
+            driver, "neo4j", _repo(REPO_A, "web"), resolved, chunk_repo(parsed, 800), {}
+        )
+    )
+
+    links = [rel for rel in driver.relationships if rel["kind"] == "REFERENCES"]
+    # Both links share their ends and their line.
+    assert {(rel["from_id"], rel["via"], rel["resolution"]) for rel in links} == {
+        (page, "jsx", "exact"),
+        (page, "prop", "exact"),
+    }
+    nodes = {node["id"]: node for node in driver.nodes}
+    assert nodes[f"{REPO_A}:page.tsx::Props"]["declaration"] == "interface"
+    assert nodes[page]["unresolved_calls"] == ["load"]
+    assert "unresolved_calls" not in nodes[f"{REPO_A}:page.tsx::Row"]
 
 
 def test_missing_driver_raises() -> None:

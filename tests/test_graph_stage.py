@@ -220,6 +220,8 @@ def test_pipeline_marks_repo_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             keep_workspace=False,
             max_file_bytes=1_000_000,
             max_chunk_chars=800,
+            max_supplementary_file_bytes=100_000,
+            max_supplementary_total_bytes=1_000_000,
             driver=driver,
             database="neo4j",
             embedding_model="fake",

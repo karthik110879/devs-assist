@@ -5,6 +5,10 @@ from typing import Any
 
 _NODE_MERGE = re.compile(r"MERGE \(n:(\w+) \{id: row\.id\}\)")
 _EDGE_MERGE = re.compile(r"MERGE \(a\)-\[r:(\w+)")
+_FULLTEXT = re.compile(r"db\.index\.fulltext\.queryNodes\('(\w+)'")
+_SYMBOL_MATCH = re.compile(r"MATCH \(n:([\w|]+) \{repo_id: \$repo_id, name: \$name\}\)")
+_NEIGHBORS = re.compile(r"MATCH \(a\)(<-|-)\[r:([\w|]+)\](->|-)\(n:")
+_LUCENE = re.compile(r'\+repo_id:"([^"]+)" \+(\w+):\(([\w ]+)\)')
 
 
 class FakeNeo4jResult:
@@ -44,12 +48,13 @@ class FakeNeo4jSession:
 
     async def run(
         self,
-        query: str,
+        query: Any,
         parameters: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> FakeNeo4jResult:
         params = dict(parameters or {})
         params.update(kwargs)
+        query = getattr(query, "text", query)
         self._driver.statements.append(query)
         normalized = " ".join(query.split())
 
@@ -78,8 +83,82 @@ class FakeNeo4jSession:
             count = sum(1 for node in self._driver.nodes if node["repo_id"] == repo_id)
             return FakeNeo4jResult([{"count": count}])
 
-        if "queryNodes" in normalized:
+        if normalized.startswith("SHOW INDEXES"):
+            properties = self._driver.vector_index_properties
+            return FakeNeo4jResult([{"properties": properties}] if properties else [])
+
+        if normalized.startswith("DROP INDEX"):
+            self._driver.vector_index_properties = None
+            return FakeNeo4jResult([])
+
+        if "CREATE VECTOR INDEX" in normalized:
+            if self._driver.vector_index_properties is None:
+                self._driver.vector_index_properties = ["embedding", "repo_id"]
+            return FakeNeo4jResult([])
+
+        if "SEARCH c IN" in normalized:
+            limit = min(int(params["limit"]), self._driver.vector_search_cap)
+            return FakeNeo4jResult(self._vector_hits({**params, "limit": limit}))
+
+        if "vector.similarity.cosine" in normalized:
             return FakeNeo4jResult(self._vector_hits(params))
+
+        fulltext = _FULLTEXT.search(normalized)
+        if fulltext is not None:
+            return FakeNeo4jResult(self._text_hits(fulltext.group(1), params))
+
+        symbols = _SYMBOL_MATCH.search(normalized)
+        if symbols is not None:
+            return FakeNeo4jResult(self._named_symbols(symbols.group(1).split("|"), params))
+
+        if "allShortestPaths" in normalized:
+            return FakeNeo4jResult(self._shortest_path(params))
+
+        neighbors = _NEIGHBORS.search(normalized)
+        if neighbors is not None:
+            left, kinds, right = neighbors.groups()
+            forward, backward = left == "-", right == "-"
+            return FakeNeo4jResult(
+                self._neighbors(set(kinds.split("|")), forward, backward, params)
+            )
+
+        if "MATCH (c:Class {id: id})-[r:DEFINES]->(n:Method)" in normalized:
+            return FakeNeo4jResult(self._class_methods(params))
+
+        if "MATCH (n:File|Class|Function|Method {id: id})" in normalized:
+            return FakeNeo4jResult(
+                [
+                    _graph_row(node)
+                    for node in self._driver.nodes
+                    if node["id"] in params["ids"] and node["repo_id"] == params["repo_id"]
+                ]
+            )
+
+        if "COUNT { (n)<-[:CALLS|REFERENCES|INHERITS]-() }" in normalized:
+            return FakeNeo4jResult(self._most_linked(params))
+
+        if "WHERE n.file_path IN $paths" in normalized:
+            rows = [
+                _symbol_row(node)
+                for node in self._driver.nodes
+                if node["labels"][0] in {"Class", "Function", "Method"}
+                and node["repo_id"] == params["repo_id"]
+                and node["file_path"] in params["paths"]
+            ]
+            rows.sort(key=lambda row: (row["file_path"], row["start_line"], row["id"]))
+            return FakeNeo4jResult(rows)
+
+        if "MATCH (r:Repo {id: $id})" in normalized:
+            return FakeNeo4jResult(
+                [
+                    {
+                        key: node.get(key)
+                        for key in ("commit_sha", "index_version", "embedding_model")
+                    }
+                    for node in self._driver.nodes
+                    if "Repo" in node["labels"] and node["id"] == params["id"]
+                ]
+            )
 
         if "RETURN n.id AS id" in normalized:
             repo_id = str(params["repo_id"])
@@ -119,12 +198,19 @@ class FakeNeo4jSession:
         for row in rows:
             if row["from_id"] not in node_ids or row["to_id"] not in node_ids:
                 continue
-            key = (kind, row["from_id"], row["to_id"], row.get("line"))
+            key = (kind, row["from_id"], row["to_id"], row.get("line"), row.get("via"))
             existing = next(
                 (
                     rel
                     for rel in self._driver.relationships
-                    if (rel["kind"], rel["from_id"], rel["to_id"], rel.get("line")) == key
+                    if (
+                        rel["kind"],
+                        rel["from_id"],
+                        rel["to_id"],
+                        rel.get("line"),
+                        rel.get("via"),
+                    )
+                    == key
                 ),
                 None,
             )
@@ -138,7 +224,7 @@ class FakeNeo4jSession:
     def _vector_hits(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         query = [float(value) for value in params.get("embedding") or []]
         repo_id = str(params["repo_id"])
-        limit = int(params.get("k") or 10)
+        limit = int(params["limit"])
         scored: list[dict[str, Any]] = []
         for node in self._driver.nodes:
             if "CodeChunk" not in node.get("labels", []):
@@ -146,15 +232,203 @@ class FakeNeo4jSession:
             vector = node.get("embedding")
             if not isinstance(vector, list) or len(vector) != len(query):
                 continue
-            scored.append(
-                {
-                    "id": node["id"],
-                    "repo_id": node["repo_id"],
-                    "score": _cosine(query, [float(value) for value in vector]),
-                }
+            score = _cosine(query, [float(value) for value in vector])
+            scored.append({**self._chunk_row(node), "score": score})
+        scored.sort(key=lambda row: (-row["score"], row["id"]))
+        return [
+            row
+            for row in scored
+            if row["repo_id"] == repo_id and _passes(row, "owner_kind", params)
+        ][:limit]
+
+    def _text_hits(self, index_name: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Count matching words. Anything that is not a plain word query fails to parse."""
+        parsed = _LUCENE.fullmatch(params["lucene"])
+        assert parsed is not None, params["lucene"]
+        repo_id, field, words = parsed.groups()
+        chunks = index_name == "code_chunk_text"
+        shape = self._chunk_row if chunks else _symbol_row
+        kind_key = "owner_kind" if chunks else "kind"
+        hits: list[dict[str, Any]] = []
+        for node in self._driver.nodes:
+            indexed = set(str(node.get(field, "")).lower().split())
+            score = len(indexed & set(words.split()))
+            if score and node["repo_id"] == repo_id:
+                hits.append({**shape(node), "score": float(score)})
+        hits.sort(key=lambda row: (-row["score"], row["id"]))
+        # Neo4j applies the index limit first, and only then the filters.
+        hits = hits[: int(params["index_limit"])]
+        return [row for row in hits if _passes(row, kind_key, params)][: int(params["limit"])]
+
+    def _named_symbols(self, labels: list[str], params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [
+            _symbol_row(node)
+            for node in self._driver.nodes
+            if node["labels"][0] in labels
+            and node["repo_id"] == params["repo_id"]
+            and node.get("name") == params["name"]
+        ]
+        rows.sort(key=lambda row: (row["file_path"], row["start_line"] or 0, row["id"]))
+        return rows[: int(params["limit"])]
+
+
+    def _chunk_row(self, node: dict[str, Any]) -> dict[str, Any]:
+        keys = ("id", "repo_id", "file_path", "kind", "start_line", "end_line", "part")
+        owner_id = next(
+            (
+                rel["to_id"]
+                for rel in self._driver.relationships
+                if rel["kind"] == "CHUNK_OF" and rel["from_id"] == node["id"]
+            ),
+            None,
+        )
+        owner = {} if owner_id is None else _symbol_row(self._node(owner_id))
+        return {
+            **{key: node.get(key) for key in keys},
+            "owner_kind": owner.get("kind"),
+            "owner_name": owner.get("qualified_name"),
+            "owner_start_line": owner.get("start_line"),
+            "owner_end_line": owner.get("end_line"),
+        }
+
+    def _node(self, node_id: str) -> dict[str, Any]:
+        return next(node for node in self._driver.nodes if node["id"] == node_id)
+
+    def _links(self, kinds: set[str], repo_id: str) -> list[dict[str, Any]]:
+        return [
+            rel
+            for rel in self._driver.relationships
+            if rel["kind"] in kinds and rel["repo_id"] == repo_id
+        ]
+
+    def _neighbors(
+        self, kinds: set[str], forward: bool, backward: bool, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        # Reversed, because the server does not promise to keep the order of the ids.
+        for source_id in reversed(params["ids"]):
+            found: list[tuple[dict[str, Any], str]] = []
+            for rel in self._links(kinds, params["repo_id"]):
+                if forward and rel["from_id"] == source_id:
+                    found.append((rel, rel["to_id"]))
+                elif backward and rel["to_id"] == source_id:
+                    found.append((rel, rel["from_id"]))
+            found.sort(
+                key=lambda item: (item[0]["resolution"] != "exact", item[0]["line"], item[1])
             )
-        scored.sort(key=lambda row: row["score"], reverse=True)
-        return [row for row in scored if row["repo_id"] == repo_id][:limit]
+            for rel, other_id in found[: int(params["fan_out"])]:
+                rows.append(
+                    {
+                        "source_id": source_id,
+                        "from_id": rel["from_id"],
+                        "to_id": rel["to_id"],
+                        **_link_row(rel),
+                        **_graph_row(self._node(other_id)),
+                    }
+                )
+        return rows
+
+    def _class_methods(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [
+            {
+                "class_id": rel["from_id"],
+                "line": rel["line"],
+                "resolution": rel["resolution"],
+                **_graph_row(self._node(rel["to_id"])),
+            }
+            for rel in self._links({"DEFINES"}, params["repo_id"])
+            if rel["from_id"] in params["ids"]
+        ]
+        rows = [row for row in rows if row["kind"] == "Method"]
+        rows.sort(key=lambda row: (row["start_line"], row["id"]))
+        return rows[: int(params["limit"])]
+
+    def _shortest_path(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        links = self._links({"CALLS", "REFERENCES", "INHERITS"}, params["repo_id"])
+        paths: list[tuple[str, list[dict[str, Any]]]] = [
+            (start, []) for start in params["from_ids"]
+        ]
+        for _ in range(6):
+            paths = [
+                (start, [*path, rel])
+                for start, path in paths
+                for rel in links
+                if rel["from_id"] == (path[-1]["to_id"] if path else start)
+                and rel["to_id"] not in {start, *(step["to_id"] for step in path)}
+            ]
+            done = [(start, path) for start, path in paths if path[-1]["to_id"] in params["to_ids"]]
+            if done:
+                start, best = min(
+                    done,
+                    key=lambda item: (
+                        sum(rel["resolution"] != "exact" for rel in item[1]),
+                        [item[0], *(rel["to_id"] for rel in item[1])],
+                    ),
+                )
+                empty = dict.fromkeys(("edge_kind", "via", "line", "resolution"))
+                return [
+                    {**_graph_row(self._node(start)), **empty},
+                    *({**_graph_row(self._node(rel["to_id"])), **_link_row(rel)} for rel in best),
+                ]
+        return []
+
+    def _most_linked(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        links = self._links({"CALLS", "REFERENCES", "INHERITS"}, params["repo_id"])
+        rows = [
+            {
+                "name": node["qualified_name"],
+                "kind": node["labels"][0],
+                "links": sum(rel["to_id"] == node["id"] for rel in links),
+            }
+            for node in self._driver.nodes
+            if node["labels"][0] in {"Class", "Function", "Method"}
+            and node["repo_id"] == params["repo_id"]
+            and node["file_path"] in params["paths"]
+        ]
+        rows = [row for row in rows if row["links"]]
+        rows.sort(key=lambda row: (-row["links"], row["name"]))
+        return rows[: int(params["limit"])]
+
+
+def _passes(row: dict[str, Any], kind_key: str, params: dict[str, Any]) -> bool:
+    paths, kinds = params.get("paths"), params.get("kinds")
+    return (paths is None or row["file_path"] in paths) and (
+        kinds is None or row[kind_key] in kinds
+    )
+
+
+def _graph_row(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": node["id"],
+        "kind": node["labels"][0],
+        "name": node.get("qualified_name") or node.get("path") or node.get("name"),
+        "path": node.get("file_path") or node.get("path"),
+        "start_line": node.get("start_line"),
+        "end_line": node.get("end_line"),
+        "unresolved_calls": node.get("unresolved_calls"),
+    }
+
+
+def _link_row(rel: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "edge_kind": rel["kind"],
+        "via": rel.get("via"),
+        "line": rel["line"],
+        "resolution": rel["resolution"],
+    }
+
+
+def _symbol_row(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": node["id"],
+        "repo_id": node["repo_id"],
+        "kind": node["labels"][0],
+        "name": node.get("name"),
+        "qualified_name": node.get("qualified_name") or node.get("path"),
+        "file_path": node.get("file_path") or node.get("path"),
+        "start_line": node.get("start_line"),
+        "end_line": node.get("end_line"),
+    }
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -173,6 +447,9 @@ class FakeNeo4jDriver:
         self.statements: list[str] = []
         self.nodes: list[dict[str, Any]] = []
         self.relationships: list[dict[str, Any]] = []
+        self.vector_index_properties: list[str] | None = None
+        # Lower this to mimic filtered vector search returning too few hits.
+        self.vector_search_cap = 1_000_000
 
     def session(self, database: str | None = None) -> FakeNeo4jSession:
         return FakeNeo4jSession(self)

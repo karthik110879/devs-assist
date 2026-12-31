@@ -5,7 +5,10 @@ from fake_neo4j import FakeNeo4jDriver
 
 from app.engine.graph.errors import Neo4jUnavailable
 from app.engine.graph.schema import (
+    DROP_VECTOR_INDEX,
     GRAPH_LABELS,
+    SYMBOL_LABELS,
+    VECTOR_INDEX_LOOKUP,
     chunk_node_id,
     ensure_schema,
     external_module_node_id,
@@ -26,7 +29,11 @@ def test_schema_cypher_creates_constraints_indexes_and_vector_index() -> None:
         assert "IF NOT EXISTS" in sql
 
     assert "CREATE VECTOR INDEX code_chunk_embedding IF NOT EXISTS" in sql
-    assert "FOR (c:CodeChunk) ON (c.embedding)" in sql
+    assert "FOR (c:CodeChunk) ON (c.embedding) WITH [c.repo_id]" in sql
+    assert "FOR (n:CodeChunk) ON EACH [n.search_text, n.repo_id]" in sql
+    assert "FOR (n:File|Class|Function|Method) ON EACH [n.search_name, n.repo_id]" in sql
+    for label in SYMBOL_LABELS:
+        assert f"FOR (n:{label}) ON (n.repo_id, n.name)" in sql
     assert "`vector.dimensions`: 384" in sql
     assert "`vector.similarity_function`: 'cosine'" in sql
 
@@ -38,10 +45,21 @@ def test_ensure_schema_is_repeatable() -> None:
     first_run = list(driver.statements)
     asyncio.run(ensure_schema(driver, "neo4j", 384))
 
-    expected = [" ".join(statement.split()) for statement in schema_statements(384)]
-    executed = [" ".join(statement.split()) for statement in first_run]
-    assert executed == expected
-    assert len(driver.statements) == len(expected) * 2
+    assert first_run == [VECTOR_INDEX_LOOKUP, *schema_statements(384)]
+    assert driver.statements == first_run * 2
+
+
+def test_ensure_schema_replaces_a_vector_index_without_the_repo_filter_once() -> None:
+    driver = FakeNeo4jDriver()
+    driver.vector_index_properties = ["embedding"]
+
+    asyncio.run(ensure_schema(driver, "neo4j", 384))
+    asyncio.run(ensure_schema(driver, "neo4j", 384))
+
+    assert driver.statements.count(DROP_VECTOR_INDEX) == 1
+    create = next(item for item in driver.statements if "CREATE VECTOR INDEX" in item)
+    assert driver.statements.index(DROP_VECTOR_INDEX) < driver.statements.index(create)
+    assert driver.vector_index_properties == ["embedding", "repo_id"]
 
 
 def test_node_ids_include_repo_id_and_path_or_name() -> None:

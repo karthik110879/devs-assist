@@ -186,8 +186,14 @@ async def list_repos(pool: Pool | None) -> list[dict[str, Any]]:
 
 
 async def delete_repo(pool: Pool | None, repo_id: UUID) -> bool:
+    """Delete a repo with every conversation that used it."""
     pool = require_pool(pool)
-    async with pool.acquire() as connection:
+    async with pool.acquire() as connection, connection.transaction():
+        # Locked first, so that no new conversation can use the repo in between.
+        await connection.fetchrow(
+            "SELECT repo_id FROM repositories WHERE repo_id = $1 FOR UPDATE", repo_id
+        )
+        await connection.execute("DELETE FROM conversations WHERE $1 = ANY(repo_ids)", repo_id)
         row = await connection.fetchrow(
             """
             DELETE FROM repositories

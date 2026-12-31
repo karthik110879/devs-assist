@@ -23,6 +23,24 @@
 
 ---
 
+## Status on December 31, 2026
+
+The code for Q0–Q12 is implemented and pushed. Q12 is not finished, and no real model has answered a question end to end yet, so answer quality is unmeasured.
+
+The open work waits for the Gemini free tier: 20 requests a day, with a reset at about 13:30 India time.
+
+| Open work | Tickets | Requests, without retries | Earliest day |
+| --- | --- | --- | --- |
+| `fastapi-locate-1`, `writebook-flow-1`, and `angular-unanswerable-1` with the agent and one-shot RAG | Q12 | up to 18 | December 31 |
+| `fastapi-plan-1` with the agent and one-shot RAG, then `fastapi-locate-1` and `writebook-flow-1` without vectors | Q12 | up to 19 | January 1 |
+| Grades reviewed by hand, causes of wrong or missing facts, and approved fixes | Q12 | none | January 1 |
+| A question and a follow-up through the running API, then the live plan test | Q10, Q11 | up to 18 | January 2 |
+| The live flow question and the live unanswerable question | Q8, Q9 | up to 10 | January 3 |
+| Affected questions again after a fix | Q12 | up to 27 | January 3 |
+| Report saved to `evals/reports/answers_sample.md`, and the status lines here updated | Q8–Q12 | none | January 3 |
+
+---
+
 ## What ingest gives us today
 
 - **Postgres**: `repositories` (with `commit_sha`, `status`, `last_ingested_at`) and `repo_files` (path, language, skip reason).
@@ -71,7 +89,7 @@ For comparison, `app/` resolved 538 calls, 473 of them `exact`. The graph is str
 
 ---
 
-## Query contract (freeze in Q0)
+## Query contract (frozen in Q0)
 
 ### Limits
 
@@ -131,11 +149,13 @@ Queries are asynchronous for the same reason ingest is: an investigation can tak
     "confidence": "high",
     "limitations": [],
     "usage": {"turns": 6, "tool_calls": 11, "input_tokens": 48000, "output_tokens": 2100, "stop_reason": "answered"}
-  }
+  },
+  "error": null
 }
 ```
 
 - `status`: `queued` → `running` → `completed` | `failed` | `cancelled`.
+- `error`: why a query failed, otherwise null. Added with Q11, as agreed, because a failed query could not say why.
 - `kind`: `answer` | `plan` | `clarification` | `not_found`.
 - `flow`: filled for flow questions. `basis` is `code` | `graph_exact` | `graph_heuristic` | `inferred`.
 - `confidence`: `high` | `medium` | `low`.
@@ -257,16 +277,13 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q0 – Query contract
 
-**Status**: draft
+**Status**: frozen
 
 **Description**: Freeze the contract above and open the new slice.
 
 **Decided**:
 
 - A configurable provider factory supports Gemini, OpenAI, and Anthropic. Development uses `gemini-4-hydrogen` on the free tier. See "LLM providers".
-
-**Decisions to confirm**:
-
 - Additive ingest changes in Q1–Q3, including the supplementary file list.
 - Async API, budgets, and the Q12 acceptance targets.
 
@@ -281,6 +298,8 @@ These are settings. Every model request counts toward the request cap, including
 ---
 
 ## Ticket Q1 – Source snapshot for retrieval
+
+**Status**: implemented
 
 **Description**: Keep the exact text of every indexed file so the agent can read and grep it.
 
@@ -303,6 +322,8 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q2 – Search indexes
 
+**Status**: implemented
+
 **Description**: Add repo-scoped vector, keyword, and symbol lookup.
 
 **Tasks**:
@@ -312,7 +333,8 @@ These are settings. Every model request counts toward the request cap, including
 - Add a full-text index on `CodeChunk.search_text` and another on symbol names
 - Add range indexes for exact symbol name lookup
 - Build Lucene queries from extracted terms only, so user text cannot inject query syntax
-- Full-text indexes cannot filter in-index. Over-fetch, then fall back to a repo-scoped scan when too few hits remain
+- Keep full-text search inside one repo. Each full-text index also covers `repo_id`, and every query requires it, so other repos cannot use up the limit. This replaced the planned over-fetch and fallback scan after live tests confirmed it
+- When filtered vector search returns fewer hits than requested, score all of that repo's chunks exactly
 - Move vector search into `app/engine/retrieval/` and keep the I11 check working
 
 **Touch points**: `app/engine/graph/schema.py`, `app/engine/graph/writer.py`, `app/engine/embed/query.py`, `app/engine/retrieval/`
@@ -322,6 +344,8 @@ These are settings. Every model request counts toward the request cap, including
 ---
 
 ## Ticket Q3 – Framework-aware relationships
+
+**Status**: implemented
 
 **Description**: Add the links that Rails, React, and Angular flows depend on. Keep the rules deterministic and small.
 
@@ -335,6 +359,11 @@ These are settings. Every model request counts toward the request cap, including
 - Index TypeScript `interface`, `type`, and `enum` as `Class` nodes with a `declaration` property
 - Store up to a capped number of unresolved callee names on each caller, keeping only names defined somewhere in the repo
 - Add counts for the new edges
+- Added during implementation: resolve `@/` and `~/` imports and follow re-exports, since JSX links depend on them
+- Added during implementation: link Ruby calls written without parentheses when the name is a method on the same class or its parents
+- Added during implementation: never guess a target in another file for a name that an import already places, after a check on a React monorepo linked one app to another
+- Added during implementation: match edge endpoints by label so graph writes use the id indexes, and stop copying a method's last line into a module chunk
+- Not covered: `.jbuilder`, `.haml`, and `.slim` views, dynamic routes, route `concerns`, polymorphic associations, `render @record`, Angular attribute selectors, and custom `tsconfig` path aliases
 
 **Touch points**: `app/engine/parse/`, `app/engine/resolve/`, `app/engine/graph/writer.py`, `tests/fixtures/`
 
@@ -344,11 +373,13 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q4 – Retrieval engine
 
+**Status**: implemented
+
 **Description**: Plain engine functions behind every tool. No LLM in this ticket.
 
 **Tasks**:
 
-- `scope.py`: check repos are `ready` and pin `(repo_id, commit_sha, last_ingested_at)`. Re-check before returning a result, because re-ingest deletes the graph in place
+- `scope.py`: check repos are `ready`, call `require_current_index` from Q1, and pin `(repo_id, commit_sha, last_ingested_at)`. Re-check before returning a result, because re-ingest deletes the graph in place
 - `source.py`: read line ranges and grep. Use a regex engine with a timeout, cap matches, and load source through a bounded cache keyed by the pinned snapshot
 - `search.py`: run symbol, path, keyword, and vector search concurrently. Group chunk hits by owner, fuse with reciprocal rank fusion, and put exact identifier matches first. Down-rank test files unless the query mentions tests. With two repos, search each and merge
 - `graph.py`: breadth-first traversal one level per query, with a visited set, per-node fan-out cap, total node cap, and `exact` edges first. Support a shortest path between two symbols. Never expand through `Repo` or `ExternalModule`
@@ -356,6 +387,13 @@ These are settings. Every model request counts toward the request cap, including
 - `overview.py`: deterministic repo summary built from stored data
 - Every Cypher query names its labels so indexes apply, filters by `repo_id`, and has a timeout
 - Embed queries off the event loop
+- Decided during implementation: symbol and path matches count half as much as vector, keyword, and file text matches when results are fused, and results far below the best score are dropped
+- Added during implementation: search the text of supplementary files, such as `README.md` and `Gemfile`, because they have no chunks
+- Added during implementation: check a grep pattern before compiling it. Nested repeats can hang the compiler, where the match timeout does not apply. Repeat counts along one chain of nested groups may multiply to at most 1,000, and the `x` and `V1` flags are rejected
+- Added during implementation: a grep that runs out of time raises `RetrievalTimeout` and returns no partial matches
+- Added during implementation: among equally short paths, the one with the fewest `heuristic` links wins
+- Added during implementation: sort graph rows in the engine, because Neo4j may return them in any order and the order decides what the node limit drops
+- Left to the callers: call `open_scope` before a search and `verify_scope` before returning an answer
 
 **Touch points**: `app/engine/retrieval/`
 
@@ -364,6 +402,8 @@ These are settings. Every model request counts toward the request cap, including
 ---
 
 ## Ticket Q5 – Evaluation set and retrieval baseline
+
+**Status**: implemented
 
 **Description**: Measure retrieval before adding an LLM.
 
@@ -381,6 +421,12 @@ These are settings. Every model request counts toward the request cap, including
 ---
 
 ## Ticket Q6 – LLM provider factory
+
+**Status**: implemented
+
+**Tested**: the live tool round trip passed on `gemini-4-hydrogen`
+
+**Still open**: OpenAI and Anthropic are unverified live until a key is available
 
 **Description**: One async chat-with-tools interface over Gemini, OpenAI, and Anthropic.
 
@@ -417,7 +463,26 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q7 – Agent tools and evidence
 
+**Status**: implemented
+
 **Description**: Expose Q4 to the model.
+
+**Layout** in `app/engine/agent/`:
+
+- `tools.py`: argument models, tool descriptions, and `Toolbox`, which runs the calls of one query
+- `render.py`: turns results into capped text
+- `evidence.py`: the evidence registry
+
+**Decisions**:
+
+- Only lines the model was shown get an evidence id, so only those can be cited. The one exception is a dependency file in the overview, whose id covers the whole file. The same lines always keep the same id
+- With one repo the model sees no `repo` argument. With two, it picks from short names made from the repo names. Repo ids are never shown
+- Every failure becomes an error result. Only cancellation is raised. Unexpected errors are logged by type only, because their text could quote source
+- A repeated call returns the saved result with a note and `repeated=True`, for Q8 to act on. Timeouts and database failures are not saved, so they can be retried
+- A name that fits several symbols is an error that lists the full names. A path filter that matches no file is an error too, so a typo does not look like missing code
+- Limits: 12,000 characters per result, 20,000 for `read_code`, and 30 seconds per call. A cut result says how to continue
+- Schemas use only plain keywords. Google advises against array bounds, so list sizes are checked in Python
+- `update_notes` is here. `ask_user` is in Q8, and the two submit tools belong to the tickets that check their output
 
 **Tasks**:
 
@@ -427,7 +492,7 @@ These are settings. Every model request counts toward the request cap, including
 - Format code with line numbers and graphs as indented trees
 - Return the cached result, with a note, when an identical call repeats
 
-**Touch points**: `app/engine/agent/tools.py`, `app/engine/agent/evidence.py`
+**Touch points**: `app/engine/agent/tools.py`, `app/engine/agent/render.py`, `app/engine/agent/evidence.py`
 
 **Acceptance**: Every tool works on fixtures. Out-of-scope repos, unknown paths, and oversized requests are handled without raising into the loop.
 
@@ -435,13 +500,40 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q8 – Investigation loop
 
+**Status**: implemented
+
+**Tested**: with scripted replies. A real model has used the loop for a plan (see Q10)
+
+**Still open**: the two live questions have not been answered yet. Run `pytest -m live_llm tests/live/test_investigation.py`
+
 **Description**: The loop that turns a question into researched evidence.
+
+**Layout** in `app/engine/agent/`:
+
+- `loop.py`: `Investigation`, its `Budget`, and the rules for ending a run
+- `context.py`: the starting context, and the fresh history used when the old one grows too long
+- `prompts.py`: the system prompt and the short notes sent during a run
+- `answer.py`: the `submit_answer` and `ask_user` tools, and the `Draft` and `Clarification` they produce
+- `arguments.py`: argument validation and schemas, shared by all tools
+
+**Decisions**:
+
+- A basic `submit_answer` is here, because the loop needs a way to finish. Only its shape is checked. Q9 adds flow steps, evidence checks, citations, and the review
+- The system prompt and tool list never change during a run, because newer Claude models reject a request whose earlier reasoning no longer matches them. On the final request, research calls are refused instead of removed
+- Our notes to the model travel beside the tool results, not inside them, because the model is told not to follow text in results
+- The final request is reserved. It is forced by the request, tool call, token, or time limit, or by three turns in a row with nothing new. The ending is then `budget_exhausted`. The last third of the time, at most 60 seconds, is kept for it
+- If the final request brings no usable answer, the draft is built from the saved notes with low confidence
+- Retries count as requests. Because a request can retry twice on its own, a run with provider errors near the end can exceed its request limit by up to four
+- The starting context looks up links for each of the top five hits separately, because a file without links would fail a combined call. With 6 requests or fewer, it also holds the source of those hits. On the 30 evaluation questions it is about 19,000 characters, and shows some evidence for 59% of the expected facts
+- `Budget` holds the free answer defaults, plus 400,000 tokens per query and 100,000 per prompt. The settings for it come with Q11
+- A failed model request raises `InvestigationFailed` with a message that is safe to show. The steps, usage, notes, and evidence stay on the `Investigation`
 
 **Tasks**:
 
 - Seed context with the overview and the top hits plus a compact one-hop neighborhood. On small budgets, include the source of the top hits so simple questions finish in one or two requests
 - Tell the model how many requests remain and ask it to batch independent tool calls
 - System prompt with a short playbook per question kind. For flows: find the entry point, follow it forward, read each hop, and check callbacks, hooks, jobs, and templates
+- Add the `ask_user` tool, which ends the turn with a clarification
 - Run independent tool calls from one turn concurrently and return results in call order
 - Enforce request, tool, token, and time budgets. Reserve enough for a final answer
 - If the model replies in plain text, ask once for a submission. If it does so again, treat the text as a draft and run the same checks
@@ -451,7 +543,7 @@ These are settings. Every model request counts toward the request cap, including
 - On budget exhaustion, answer from the evidence gathered and list what is missing
 - If the provider quota runs out mid-query, fail with a clear message and keep the steps taken
 
-**Touch points**: `app/engine/agent/loop.py`, `app/engine/agent/prompts.py`, `app/engine/agent/context.py`
+**Touch points**: `app/engine/agent/`, `app/connectors/llm/`
 
 **Acceptance**: Scripted runs cover a normal finish, parallel calls, tool errors, each budget limit, context trimming, and cancellation.
 
@@ -459,11 +551,37 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q9 – Grounded answers and citations
 
+**Status**: implemented
+
+**Tested**: with scripted replies
+
+**Still open**: the two live questions, because Gemini returned `503` on every attempt at them (`pytest -m live_llm tests/live/test_investigation.py`)
+
 **Description**: Make sure what the answer claims is backed by code the agent saw.
+
+**Layout** in `app/engine/agent/`:
+
+- `citations.py`: checks a draft, repairs it, and turns evidence ids into numbered citations
+- `review.py`: the reviewer's input, its `submit_review` tool, and its verdict
+- `answer.py`: flow steps, and the final `Answer`, `Citation`, and `FlowStep`
+- `source_url` in `app/engine/git/urls.py`: links to lines at a commit
+
+**Decisions**:
+
+- Every check also produces a repaired answer, so any ending can be returned safely. The model is asked for at most two corrections, then the repaired answer is used
+- The model may cite part of some evidence, as in `[E7:40-52]`. Step order comes from the list, so it cannot be wrong
+- The evidence registry records whether lines were shown as source or only behind an exact or guessed link. A step that claims more than that gets the weaker basis. Guessed or inferred steps limit confidence to medium
+- An answer left without citations stays an `answer` with low confidence, because `not_found` would claim that the repo lacks the feature
+- `not_found` needs two different tools out of `search_code`, `grep_code`, `find_symbol`, and `list_files`. The starting search counts as one
+- A change of repo between flow steps needs a step with basis `inferred` that cites both. In prose this is left to the prompt and the reviewer
+- The reviewer sees the question, the answer, and the cited lines, but not the research. A review that fails or cannot be read is never an approval: confidence is at most medium, and a limitation says so
+- `Budget.review_rounds` is 0 by default. A review runs only if a request for the correction is left, and it uses the same budget
+- If the provider fails during a correction, the last submission is returned with its open problems as limitations. If the model never replied at all, the run fails instead of returning an empty answer
+- Links are made only for `github.com`, `gitlab.com`, and `bitbucket.org`. Other hosts get no `url`
 
 **Tasks**:
 
-- `submit_answer` takes Markdown with evidence markers, optional flow steps, confidence, and limitations
+- Add optional flow steps to `submit_answer`, which Q8 created with Markdown, confidence, and limitations
 - Deterministic checks: every marker exists; cited ranges lie inside evidence; an `answer` has at least one citation; flow steps are ordered and cited
 - Build citations on the server from the registry. Add a commit-pinned URL for known hosts such as GitHub
 - Review pass for flow, multi-file, and low-confidence answers: a separate model call compares claims with the cited code and returns unsupported claims and gaps. Send those back to the loop once. Skip this pass when review rounds are `0`; deterministic checks always run
@@ -480,7 +598,33 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q10 – Planning loop
 
+**Status**: implemented
+
+**Tested**: with scripted replies, and with scripted plans on the three evaluation repos. `gemini-4-hydrogen` wrote a valid plan for the Rails fixture in two requests and 18 seconds, in `plan` mode and without a review
+
+**Still open**: the full live test in `auto` mode has not passed: two requests did not return in time, and the run ended with an unfinished plan. Repeat `pytest -m live_llm tests/live/test_investigation.py`
+
 **Description**: Produce a plan another engineer could implement.
+
+**Layout** in `app/engine/agent/`:
+
+- `plan.py`: the `start_plan` and `submit_plan` tools, the final `Plan`, and its Markdown form
+- `plan_checks.py`: checks a plan against the repos, repairs it, and finds the callers it misses
+- `review.py`, `prompts.py`, `loop.py`: the plan review, the planning guide, and the modes
+- `find_callers` in `app/engine/retrieval/references.py`: what uses a symbol, with confirmed and guessed links apart
+
+**Decisions**:
+
+- In `auto` mode the model calls `start_plan` when the user wants a change. The limits then rise to `PLAN_BUDGET`, counted from the start of the run. Submitting a plan directly does the same. The tool list and system prompt stay fixed, so the planning guide is sent as a note
+- Every changed or new file needs suggested code, at most 6,000 characters per file and 24,000 per plan. Code for an existing file is accepted only after the model read that file. The Markdown says that the code has not been run
+- A confirmed caller in another file must be in a step or in `impact`, or the plan is sent back. If it is still missing at the end, the server adds it to `impact` as not examined. Guessed callers are added to `risks`
+- A function that the suggested code redefines counts as changed, even if the model does not name it
+- Files that are recorded but not stored may be changed, with a limitation that their content was not read
+- A step may depend only on earlier steps, so cycles are impossible
+- A file that does not exist is sent back, and removed if it is not corrected. The plan then has low confidence
+- If Neo4j fails during the check, the plan is returned with a limitation that callers were not checked
+- Every plan is reviewed if a request for the correction is left. The reviewer also sees the callers and the current code of what changes
+- A run that ends without a plan returns its findings as a low-confidence `answer` that says the plan was not finished
 
 **Phases**:
 
@@ -500,7 +644,7 @@ These are settings. Every model request counts toward the request cap, including
 - Scale detail to the change; a one-line fix gets a short plan
 - Render the plan to Markdown in `answer` as well
 
-**Touch points**: `app/engine/agent/plan.py`, `app/engine/agent/prompts.py`
+**Touch points**: `app/engine/agent/plan.py`, `app/engine/agent/plan_checks.py`, `app/engine/agent/prompts.py`
 
 **Acceptance**: A fixture feature request yields a plan naming the expected files and an affected caller. A plan citing a nonexistent file is sent back. An ambiguous request yields `clarification`, or a plan with assumptions when clarification is off.
 
@@ -508,7 +652,34 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q11 – Conversations and query API
 
+**Status**: implemented
+
+**Tested**: with scripted replies. The storage is also tested on the real Postgres
+
+**Still open**: a question and a follow-up on a real model, through the running API
+
 **Description**: Expose the system over HTTP and support follow-ups.
+
+**Layout**:
+
+- `app/modules/query/`: the five endpoints
+- `app/engine/query.py`: runs queries in the background, saves progress, and stops them
+- `app/engine/agent/memory.py`: what a conversation keeps, and what it tells the next run
+- `app/engine/store/conversations.py`: the `conversations` and `queries` tables
+
+**Decisions**:
+
+- The memory of a turn is our own text with evidence ids, never provider messages or source lines. It is saved with each completed query. A failed or cancelled query saves none, so the next turn starts from the last completed one
+- Limits: 20 turns and 200 evidence places. The last two turns are kept up to 8,000 characters each. Older ones shrink to the question, the first paragraph, and five citations. No model request is spent on this
+- An evidence id is never used twice in a conversation. Before, ids were counted by how many existed, so dropping old evidence could have given a kept id to other code
+- Dependency files that the repo overview summarizes can be cited, but no longer count as read when a plan changes them
+- The next message after a clarification is the reply. It starts a fresh budget with the saved notes, searches, and evidence, and planning goes on if it had started. The agent asks at most twice per request
+- A revised plan is complete. `code_from_step` keeps the code of a file without writing it again. New or changed code needs the file shown in the same turn
+- After a re-ingest, evidence of that repo is dropped, even for the same commit. The latest plan stays, marked as based on older code
+- Every 2 seconds a run saves its steps, and stops if it was cancelled or its repo changed. Postgres decides each change of status, so a cancel and a finish cannot both win
+- The conversation is checked before the overall cap. With a cap of 1, the `409` could otherwise never appear
+- `GET /conversations/{id}` leaves out the steps of each turn. Cancelling a finished query returns `200` and changes nothing
+- One server process per database, as for ingest
 
 **Tasks**:
 
@@ -518,10 +689,12 @@ These are settings. Every model request counts toward the request cap, including
 - A reply to a clarification continues the same investigation from saved notes and evidence. A plan revision produces a complete new plan
 - Store history in a provider-neutral form, so a conversation continues after the provider changes
 - If a repo was re-ingested since the last turn, discard carried evidence and say so
+- Map `StaleIndex` from `require_current_index` to `409`, asking for re-ingest
 - Allow one running query per conversation, enforced in the database
 - Cap concurrent queries. On startup, mark leftover `queued` and `running` queries `failed`
 - Deleting a repo deletes related conversations; put this in shared engine code
 - Log query id, tool names, durations, token usage, and stop reason only
+- Add settings for the Q8 budgets, call `open_scope` before a run and `verify_scope` after it
 
 **Touch points**: `app/modules/query/`, `app/api/router.py`, `app/engine/store/`, `app/main.py`
 
@@ -531,7 +704,36 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Ticket Q12 – End-to-end evaluation and tuning
 
+**Status**: code implemented, real evaluation still open
+
+**Tested**: with scripted replies
+
+**Still open**: the sample on a real model, its reviewed grades, the tuning, and the saved report
+
 **Description**: Prove answer quality on real repos and tune against it.
+
+**Layout**:
+
+- `evals/answers.py`: asks the questions in three modes, and saves and resumes a run
+- `evals/metrics.py`: the checks in code, and the grades file
+- `evals/judge.py`: the LLM judge
+- `evals/answer_report.py`: the targets and the report
+- `evals/pinned.py`: finds the ingested repo and checks the questions against it
+
+**Decisions**:
+
+- Agreed exception: on the free tier only a small sample is run and graded by hand. The full comparison takes up to about 465 requests, so it waits for a larger quota. Until then the targets are reported as not measured, with the values so far
+- A target that allows no failure is missed at the first one. Every other target needs the full set
+- One-shot RAG gets the top 10 hits, about 100,000 characters at most, and the same check of citations as the agent. Its search is the one the agent uses, so only the loop differs
+- A run belongs to one model, one set of limits, and one version of the prompts and tools. Mixing them is refused
+- A provider or quota failure is not a result. It is kept in the trace, and the question is asked again
+- A follow-up is asked after its earlier question, with the memory of that turn. Only the follow-up is scored
+- If a request stalls midway, the agent still answers from its notes. That counts as a result, because a user would get the same, and the report counts it under "No reply"
+- The judge never replaces a grade made by hand. If the answer has changed since, the report shows that grade as outdated
+- `--report-only` builds the report from saved results and asks nothing. It also works after prompts, limits, or the model have changed, so the first scores can still be reported after a fix
+- Clarifying questions are off, because nobody is there to answer them
+- The judge does not see the mode. It must grade every fact exactly once, otherwise the answer stays ungraded. It has only been tested with scripted replies
+- A plan says "no callers recorded" when nothing uses the code, because the graph misses dynamic calls
 
 **Tasks**:
 
@@ -543,7 +745,7 @@ These are settings. Every model request counts toward the request cap, including
 - Record the provider, model, and budgets in every report
 - Document setup and example `curl` calls in `README.md`
 
-**Initial targets** (confirm in Q0):
+**Initial targets** (accepted in Q0):
 
 - 100% of citations resolve to real lines in the pinned commit
 - At least 80% of expected facts covered
@@ -563,9 +765,9 @@ These are settings. Every model request counts toward the request cap, including
 
 ## Order
 
-Q0 → Q1 → Q2 → Q3 → Q4 → Q5 → Q6 → Q7 → Q8 → Q9 → Q11 → Q10 → Q12
+Q0 → Q1 → Q2 → Q3 → Q4 → Q5 → Q6 → Q7 → Q8 → Q9 → Q10 → Q11 → Q12
 
-Q11 lands before Q10 so questions can be asked through the API early. Until Q10 is in, `plan` mode is rejected and `auto` behaves as `answer`. The revised-plan part of Q11's acceptance is checked in Q10. Q6 can be built any time before Q8.
+Q10 was moved before Q11, so the API supports every mode from the start. Q6 can be built any time before Q8.
 
 ## Later slices
 

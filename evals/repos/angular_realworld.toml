@@ -1,0 +1,150 @@
+# Angular. Answers were written by reading the source at this commit, not from search results.
+
+[repo]
+git_url = "https://github.com/realworld-apps/angular-realworld-example-app.git"
+branch = "build-56"
+commit = "a7a19c511b0b25aab1d929a4c0fe6ba55aaeff5c"
+
+[[questions]]
+id = "angular-locate-1"
+kind = "locate"
+question = "Where is the login token attached to outgoing requests?"
+expected = [
+  "src/app/core/interceptors/token.interceptor.ts::tokenInterceptor",
+  "src/app/core/auth/services/jwt.service.ts::JwtService.getToken",
+]
+facts = [
+  { text = "The token interceptor adds an Authorization header when a token exists", evidence = "src/app/core/interceptors/token.interceptor.ts:5-14" },
+  { text = "The token is read from local storage", evidence = "src/app/core/auth/services/jwt.service.ts:5-7" },
+]
+
+[[questions]]
+id = "angular-explain-1"
+kind = "explain"
+question = "How does the app restore a signed-in user when the page is reloaded?"
+expected = [
+  "src/app/app.config.ts::initAuth",
+  "src/app/core/auth/services/user.service.ts::UserService.getCurrentUser",
+  "src/app/core/auth/services/jwt.service.ts::JwtService",
+]
+facts = [
+  { text = "An app initializer loads the current user if a token is stored, and otherwise clears auth", evidence = "src/app/app.config.ts:56-67" },
+  { text = "Loading the user calls GET /user and saves the result on success", evidence = "src/app/core/auth/services/user.service.ts:89-98" },
+]
+
+[[questions]]
+id = "angular-flow-1"
+kind = "flow"
+question = "What happens when a reader posts a comment on an article?"
+expected = [
+  "src/app/features/article/pages/article/article.component.html",
+  "src/app/features/article/pages/article/article.component.ts::ArticleComponent.addComment",
+  "src/app/features/article/services/comments.service.ts::CommentsService.add",
+]
+facts = [
+  { text = "Submitting the form calls addComment", evidence = "src/app/features/article/pages/article/article.component.html:95-107" },
+  { text = "The service posts the comment to the article's comments endpoint", evidence = "src/app/features/article/services/comments.service.ts:15-21" },
+  { text = "On success the comment goes to the top of the list and the field is cleared", evidence = "src/app/features/article/pages/article/article.component.ts:132-136" },
+  { text = "On failure the errors are shown above the form", evidence = "src/app/features/article/pages/article/article.component.ts:137-140" },
+]
+
+[[questions]]
+id = "angular-usage-1"
+kind = "usage"
+question = "Who calls `purgeAuth`, and what does it clear?"
+expected = [
+  "src/app/core/auth/services/user.service.ts::UserService.purgeAuth",
+  "src/app/core/auth/services/user.service.ts::UserService.logout",
+  "src/app/core/auth/services/user.service.ts::UserService.handleAuthError",
+  "src/app/core/interceptors/error.interceptor.ts::errorInterceptor",
+  "src/app/app.config.ts::initAuth",
+]
+facts = [
+  { text = "It cancels retries, removes the token, clears the user, and sets the state to unauthenticated", evidence = "src/app/core/auth/services/user.service.ts:174-180" },
+  { text = "Logging out calls it", evidence = "src/app/core/auth/services/user.service.ts:84-87" },
+  { text = "A 4XX response while loading the user calls it", evidence = "src/app/core/auth/services/user.service.ts:105-110" },
+  { text = "A 401 from any other endpoint calls it through the error interceptor", evidence = "src/app/core/interceptors/error.interceptor.ts:40-42" },
+  { text = "Starting the app without a token calls it", evidence = "src/app/app.config.ts:60-65" },
+]
+
+[[questions]]
+id = "angular-overview-1"
+kind = "overview"
+question = "How is this app organized, and what is it built with?"
+expected = ["README.md", "package.json", "src/app/app.routes.ts", "src/app/app.config.ts"]
+facts = [
+  { text = "It is an Angular 21 app that uses RxJS", evidence = "package.json:28-42" },
+  { text = "Pages are loaded on demand from the features and auth folders", evidence = "src/app/app.routes.ts:14-61" },
+  { text = "The app config registers the router and three HTTP interceptors", evidence = "src/app/app.config.ts:69-79" },
+]
+
+[[questions]]
+id = "angular-behavior-1"
+kind = "behavior"
+question = "What happens if the server is down while the app checks who is signed in?"
+expected = [
+  "src/app/core/auth/services/user.service.ts::UserService.handleAuthError",
+  "src/app/core/auth/services/user.service.ts::UserService.setAuthUnavailable",
+  "src/app/core/auth/services/user.service.ts::UserService.scheduleRetry",
+  "src/app/core/layout/header.component.html",
+]
+facts = [
+  { text = "A 5XX or network error sets the state to unavailable and keeps the token", evidence = "src/app/core/auth/services/user.service.ts:111-124" },
+  { text = "It retries after 2, 4, 8, and then every 16 seconds", evidence = "src/app/core/auth/services/user.service.ts:129-146" },
+  { text = "The header shows Connecting while it retries", evidence = "src/app/core/layout/header.component.html:55-80" },
+]
+
+[[questions]]
+id = "angular-plan-1"
+kind = "plan"
+question = "Plan letting people edit their own comments."
+expected = [
+  "src/app/features/article/components/article-comment.component.ts::ArticleCommentComponent",
+  "src/app/features/article/pages/article/article.component.ts::ArticleComponent",
+  "src/app/features/article/pages/article/article.component.html",
+  "src/app/features/article/services/comments.service.ts::CommentsService",
+]
+facts = [
+  { text = "The comment component already knows whether the current user wrote the comment", evidence = "src/app/features/article/components/article-comment.component.ts:47-49" },
+  { text = "The comments service can only list, add, and delete, so it needs an update method", evidence = "src/app/features/article/services/comments.service.ts:11-25" },
+  { text = "Deleting shows the pattern to follow: the comment emits an event and the page calls the service", evidence = "src/app/features/article/pages/article/article.component.ts:144-160" },
+  { text = "The README lists comments without updating, so the backend may not support it", evidence = "README.md:39-39" },
+]
+
+[[questions]]
+id = "angular-plan-2"
+kind = "plan"
+question = "Plan adding a search box on the home page that filters articles by title."
+expected = [
+  "src/app/features/article/pages/home/home.component.ts::HomeComponent",
+  "src/app/features/article/pages/home/home.component.html",
+  "src/app/features/article/models/article-list-config.model.ts",
+  "src/app/features/article/services/articles.service.ts::ArticlesService.query",
+]
+facts = [
+  { text = "The home page builds the list config from the route and query parameters", evidence = "src/app/features/article/pages/home/home.component.ts:41-73" },
+  { text = "The filter type has no title field", evidence = "src/app/features/article/models/article-list-config.model.ts:4-10" },
+  { text = "Every filter is sent to the API as a query parameter, so the backend must support a title filter", evidence = "src/app/features/article/services/articles.service.ts:12-25" },
+  { text = "Changing pages keeps only the feed parameter, so the search text must be kept too", evidence = "src/app/features/article/pages/home/home.component.ts:75-93" },
+]
+
+[[questions]]
+id = "angular-follow-up-1"
+kind = "follow_up"
+previous = "How does the heart button on an article work?"
+question = "What does it do for someone who isn't signed in?"
+expected = [
+  "src/app/features/article/components/favorite-button.component.ts::FavoriteButtonComponent.toggleFavorite",
+]
+facts = [
+  { text = "It sends them to the register page and does not call the API", evidence = "src/app/features/article/components/favorite-button.component.ts:55-59" },
+]
+
+[[questions]]
+id = "angular-unanswerable-1"
+kind = "unanswerable"
+question = "How does the app push a live notification to an author when someone comments?"
+expected = []
+facts = [
+  { text = "The app has no notification or live update code; comments are loaded when the article opens", evidence = "src/app/features/article/pages/article/article.component.ts:68-84" },
+]
