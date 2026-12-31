@@ -10,6 +10,7 @@ urlpatterns = [
     path('api/', include('accounts.urls')),
     path('api/projects/', include('projects.urls')),
     path('api/projects/', include('tasks.urls')),
+    path('api/projects/', include('features.urls')),
     path('api/tasks/', include('tasks.urls')),
     path('api/roles/', RoleListView.as_view(), name='role-list'),
     path('api/schema/', SpectacularAPIView.as_view(), name='schema'),
