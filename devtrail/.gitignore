@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Django
+*.log
+*.pot
+db.sqlite3
+*.db
+media/
+
+# Local settings (contains secrets)
+config/settings/local.py
+
+# Environment files
+.env
+.env.*
+
+# IDEs
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Migrations (optional — remove these lines if you want to commit migrations)
+# */migrations/
+
+# Coverage
+.coverage
+htmlcov/
