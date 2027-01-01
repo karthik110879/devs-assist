@@ -12,6 +12,7 @@ import anthropic
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.crypto import decrypt_token
@@ -260,6 +261,65 @@ async def fetch_shortcut_story(story_id: str, token: str) -> dict:
     }
 
 
+async def _classify_task_into_feature(
+    client: anthropic.AsyncAnthropic,
+    analysis_result: dict,
+    existing_groups: list[dict],
+) -> dict:
+    groups_context = "No existing feature groups yet."
+    if existing_groups:
+        groups_context = "Existing feature groups and features:\n"
+        for g in existing_groups:
+            groups_context += f"- Group: {g['group_name']}\n"
+            for f in g["features"]:
+                groups_context += f"  - Feature: {f}\n"
+
+    prompt = f"""You are classifying a software development task into a feature group for documentation purposes.
+
+Task title: {analysis_result.get('title', '')}
+Task summary: {analysis_result.get('summary', '')}
+Requirements: {json.dumps(analysis_result.get('requirements', []))}
+Acceptance criteria: {json.dumps(analysis_result.get('acceptance_criteria', []))}
+
+{groups_context}
+
+Classify this task into the most appropriate feature group and feature name.
+If it belongs to an existing group/feature, use those exact names.
+If it is genuinely new and doesn't fit any existing group, propose a new group and feature name.
+
+Also produce:
+1. A concise summary update (2-3 sentences) describing what this task adds/changes to the feature.
+2. Test cases derived from the acceptance criteria.
+
+Return ONLY this JSON:
+{{
+  "group_name": "...",
+  "feature_name": "...",
+  "is_new_group": true,
+  "is_new_feature": true,
+  "confidence": "high/medium/low",
+  "summary_update": "...",
+  "test_cases": [
+    {{
+      "title": "...",
+      "description": "...",
+      "steps": ["step 1", "step 2"],
+      "expected_result": "..."
+    }}
+  ]
+}}"""
+
+    message = await client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    text = message.content[0].text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    return json.loads(text)
+
+
 async def analyse_task(
     task_id: uuid.UUID,
     user_github_token_encrypted: str,
@@ -341,6 +401,54 @@ async def analyse_task(
             task.status = Task.STATUS_COMPLETED
             task.error_message = None
             await session.commit()
+
+        # Step 6: classify task into feature group (non-fatal)
+        try:
+            from app.models.feature import FeatureClassificationReview, FeatureGroup, Feature
+
+            async with session_factory() as session:
+                groups_result = await session.execute(
+                    select(FeatureGroup)
+                    .where(FeatureGroup.project_id == task.project_id)
+                    .options(selectinload(FeatureGroup.features))
+                )
+                groups = groups_result.scalars().all()
+                existing_groups = [
+                    {"group_name": g.name, "features": [f.name for f in g.features]}
+                    for g in groups
+                ]
+
+                classification = await _classify_task_into_feature(client, ai_result, existing_groups)
+
+                existing_review = await session.execute(
+                    select(FeatureClassificationReview).where(FeatureClassificationReview.task_id == task_id)
+                )
+                review = existing_review.scalar_one_or_none()
+                if review:
+                    review.proposed_group_name = classification.get("group_name", "")
+                    review.proposed_feature_name = classification.get("feature_name", "")
+                    review.proposed_summary_update = classification.get("summary_update", "")
+                    review.proposed_test_cases = classification.get("test_cases", [])
+                    review.is_new_group = classification.get("is_new_group", True)
+                    review.is_new_feature = classification.get("is_new_feature", True)
+                    review.ai_confidence = classification.get("confidence", "")
+                    review.status = "pending"
+                else:
+                    review = FeatureClassificationReview(
+                        task_id=task_id,
+                        proposed_group_name=classification.get("group_name", ""),
+                        proposed_feature_name=classification.get("feature_name", ""),
+                        proposed_summary_update=classification.get("summary_update", ""),
+                        proposed_test_cases=classification.get("test_cases", []),
+                        is_new_group=classification.get("is_new_group", True),
+                        is_new_feature=classification.get("is_new_feature", True),
+                        ai_confidence=classification.get("confidence", ""),
+                        status="pending",
+                    )
+                    session.add(review)
+                await session.commit()
+        except Exception:
+            pass  # classification failure must never break the main analysis
 
     except Exception as exc:
         async with session_factory() as session:
