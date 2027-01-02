@@ -12,6 +12,7 @@ from app.routers.github import router as github_router
 from app.routers.shortcut import router as shortcut_router
 from app.routers.projects import router as projects_router
 from app.routers.tasks import router as tasks_router
+from app.routers.support import router as support_router
 from app.routers.features import router as features_router
 from app.routers.invitations import router as invitations_router
 
@@ -91,6 +92,7 @@ app.include_router(github_router, prefix="/api")
 app.include_router(shortcut_router, prefix="/api")
 app.include_router(projects_router, prefix="/api")
 app.include_router(tasks_router, prefix="/api")
+app.include_router(support_router, prefix="/api")
 app.include_router(features_router, prefix="/api")
 app.include_router(invitations_router, prefix="/api")
 
