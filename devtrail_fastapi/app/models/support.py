@@ -26,5 +26,9 @@ class SupportAnalysis(Base):
     likely_cause: Mapped[str] = mapped_column(Text, default="")
     draft_reply: Mapped[str] = mapped_column(Text, default="")
     kb_references: Mapped[list] = mapped_column(JSON, default=list)
+    # Each item: {"type": "sql"|"medplum"|"elasticsearch", "query": "...", "why": "..."} — a
+    # read-only query a human can run in the prod console to verify the AI's theory. Never
+    # executed by this app; draft_reply and these queries are both for a human to act on.
+    verification_queries: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

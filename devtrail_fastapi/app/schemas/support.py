@@ -15,12 +15,26 @@ class ConversationOut(BaseModel):
     has_analysis: bool = False
 
 
+class ConversationMessageOut(BaseModel):
+    body: str
+    direction: str  # "inbound" (customer) | "outbound" (admin) | "bot" (Fin)
+    author_name: Optional[str] = None
+    created_at: Optional[int] = None
+
+
+class VerificationQueryOut(BaseModel):
+    type: str  # "sql" | "medplum" | "elasticsearch"
+    query: str
+    why: str
+
+
 class SupportAnalysisOut(BaseModel):
     conversation_id: str
     summary: str
     likely_cause: str
     draft_reply: str
     kb_references: list
+    verification_queries: list[VerificationQueryOut]
     created_at: datetime
     updated_at: datetime
 
@@ -30,7 +44,7 @@ class SupportAnalysisOut(BaseModel):
 class ConversationDetailOut(BaseModel):
     id: str
     subject: str
-    text: str
+    messages: list[ConversationMessageOut]
     message_count: int
     contact_name: str = "Anonymous"
     contact_email: str = ""
