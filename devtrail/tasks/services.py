@@ -300,6 +300,68 @@ Return JSON only, no markdown, no explanation."""
     return json.loads(text)
 
 
+def _classify_task_into_feature(
+    client: anthropic.Anthropic,
+    task,
+    analysis_result: dict,
+    existing_groups: list[dict],
+) -> dict:
+    groups_context = ''
+    if existing_groups:
+        groups_context = 'Existing feature groups and features:\n'
+        for g in existing_groups:
+            groups_context += f"- Group: {g['group_name']}\n"
+            for f in g['features']:
+                groups_context += f"  - Feature: {f}\n"
+    else:
+        groups_context = 'No existing feature groups yet.'
+
+    prompt = f"""You are classifying a software development task into a feature group for documentation purposes.
+
+Task title: {analysis_result.get('title', '')}
+Task summary: {analysis_result.get('summary', '')}
+Requirements: {json.dumps(analysis_result.get('requirements', []))}
+Acceptance criteria: {json.dumps(analysis_result.get('acceptance_criteria', []))}
+
+{groups_context}
+
+Classify this task into the most appropriate feature group and feature name.
+If it belongs to an existing group/feature, use those exact names.
+If it is genuinely new and doesn't fit any existing group, propose a new group and feature name.
+
+Also produce:
+1. A concise summary update (2-3 sentences) describing what this task adds/changes to the feature.
+2. Test cases derived from the acceptance criteria.
+
+Return ONLY this JSON:
+{{
+  "group_name": "...",
+  "feature_name": "...",
+  "is_new_group": true,
+  "is_new_feature": true,
+  "confidence": "high/medium/low",
+  "summary_update": "...",
+  "test_cases": [
+    {{
+      "title": "...",
+      "description": "...",
+      "steps": ["step 1", "step 2"],
+      "expected_result": "..."
+    }}
+  ]
+}}"""
+
+    message = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=2000,
+        messages=[{'role': 'user', 'content': prompt}],
+    )
+    text = message.content[0].text.strip()
+    if text.startswith('```'):
+        text = text.split('\n', 1)[1].rsplit('```', 1)[0].strip()
+    return json.loads(text)
+
+
 def analyse_task(task) -> None:
     """
     Main entry point. Runs the full analysis pipeline for a Task instance.
@@ -371,6 +433,41 @@ def analyse_task(task) -> None:
         task.status = task.STATUS_COMPLETED
         task.error_message = ''
         task.save(update_fields=['status', 'error_message', 'title'])
+
+        # Step 6: classify task into feature group (non-fatal — analysis is already saved)
+        try:
+            from features.models import FeatureGroup, FeatureClassificationReview
+
+            existing_groups_qs = FeatureGroup.objects.filter(
+                project=task.project
+            ).prefetch_related('features')
+            existing_groups = [
+                {
+                    'group_name': g.name,
+                    'features': list(g.features.values_list('name', flat=True)),
+                }
+                for g in existing_groups_qs
+            ]
+
+            classification = _classify_task_into_feature(
+                client, task, result, existing_groups
+            )
+
+            FeatureClassificationReview.objects.update_or_create(
+                task=task,
+                defaults={
+                    'proposed_group_name': classification.get('group_name', ''),
+                    'proposed_feature_name': classification.get('feature_name', ''),
+                    'proposed_summary_update': classification.get('summary_update', ''),
+                    'proposed_test_cases': classification.get('test_cases', []),
+                    'is_new_group': classification.get('is_new_group', True),
+                    'is_new_feature': classification.get('is_new_feature', True),
+                    'ai_confidence': classification.get('confidence', ''),
+                    'status': FeatureClassificationReview.STATUS_PENDING,
+                },
+            )
+        except Exception:
+            pass  # classification failure must never break the main analysis
 
     except ValueError as exc:
         # User-facing errors (no GitHub, no repos, no access)
