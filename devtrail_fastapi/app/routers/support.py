@@ -8,7 +8,12 @@ from app.database import async_session_maker, get_async_session
 from app.deps import current_active_user
 from app.models.support import SupportAnalysis
 from app.models.user import User
-from app.schemas.support import ConversationDetailOut, ConversationOut, SupportAnalysisOut
+from app.schemas.support import (
+    ConversationDetailOut,
+    ConversationMessageOut,
+    ConversationOut,
+    SupportAnalysisOut,
+)
 from app.services.support_analysis import (
     analyze_conversation,
     fetch_conversation_detail,
@@ -25,6 +30,7 @@ def _analysis_to_out(analysis: SupportAnalysis) -> SupportAnalysisOut:
         likely_cause=analysis.likely_cause,
         draft_reply=analysis.draft_reply,
         kb_references=analysis.kb_references,
+        verification_queries=analysis.verification_queries,
         created_at=analysis.created_at,
         updated_at=analysis.updated_at,
     )
@@ -83,7 +89,7 @@ async def get_conversation(
     return ConversationDetailOut(
         id=detail["id"],
         subject=detail["subject"],
-        text=detail["text"],
+        messages=[ConversationMessageOut(**m) for m in detail["messages"]],
         message_count=detail["message_count"],
         contact_name=detail["contact_name"],
         contact_email=detail["contact_email"],
@@ -97,15 +103,15 @@ async def analyze(
     current_user: Annotated[User, Depends(current_active_user)],
 ):
     """Runs the analysis and stores it. This never calls Intercom's reply endpoint — draft_reply
-    is for a human to read and send themselves, same as the rest of this slice."""
-    if not current_user.github_connected:
-        raise HTTPException(
-            status_code=400, detail="GitHub must be connected to ground this analysis in code."
-        )
+    is for a human to read and send themselves, same as the rest of this slice. GitHub is only
+    required when a fresh analysis actually needs to run — a cached, unchanged one is returned
+    without it."""
     try:
         analysis = await analyze_conversation(
             conversation_id, current_user.github_access_token, async_session_maker
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return _analysis_to_out(analysis)

@@ -65,8 +65,18 @@ async def fetch_recent_conversations(limit: int = 10) -> list[dict]:
     ]
 
 
+def _direction_for(author: dict | None) -> str:
+    author_type = (author or {}).get("type", "")
+    if author_type == "bot":
+        return "bot"
+    if author_type in ("admin", "team_member"):
+        return "outbound"
+    return "inbound"  # lead, user, contact — anyone on the customer's side
+
+
 async def fetch_conversation_detail(conversation_id: str) -> dict:
-    """The full conversation text. A GET only — never a reply."""
+    """The full conversation as separate messages, each tagged with who sent it. A GET only —
+    never a reply."""
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.get(
             f"{INTERCOM_API}/conversations/{conversation_id}",
@@ -78,19 +88,43 @@ async def fetch_conversation_detail(conversation_id: str) -> dict:
         raise ValueError(f"Intercom returned an unexpected error (HTTP {resp.status_code}).")
 
     data = resp.json()
-    parts = [
-        p.get("body", "") or ""
-        for p in (data.get("conversation_parts") or {}).get("conversation_parts", [])
-    ]
-    author = (data.get("source") or {}).get("author") or {}
+    source = data.get("source") or {}
+    messages = []
+    if source.get("body"):
+        messages.append({
+            "body": source["body"],
+            "direction": _direction_for(source.get("author")),
+            "author_name": (source.get("author") or {}).get("name"),
+            "created_at": data.get("created_at"),
+        })
+    # Fin's bookkeeping parts (attribute updates, language detection, ...) carry no body at all —
+    # skip those, or the thread fills up with events that are not actual messages.
+    for part in (data.get("conversation_parts") or {}).get("conversation_parts", []):
+        if not part.get("body"):
+            continue
+        messages.append({
+            "body": part["body"],
+            "direction": _direction_for(part.get("author")),
+            "author_name": (part.get("author") or {}).get("name"),
+            "created_at": part.get("created_at"),
+        })
+
+    author = source.get("author") or {}
     return {
         "id": data["id"],
         "message_count": (data.get("statistics") or {}).get("count_conversation_parts", 0),
-        "subject": (data.get("source") or {}).get("subject", ""),
-        "text": "\n\n".join([(data.get("source") or {}).get("body", "") or "", *parts]).strip(),
+        "subject": source.get("subject", ""),
+        "messages": messages,
         "contact_name": author.get("name") or "Anonymous",
         "contact_email": author.get("email") or "",
     }
+
+
+def _format_conversation(messages: list[dict]) -> str:
+    """Labelled plain text for the analysis prompt, so Claude knows who said what instead of
+    reading an unattributed wall of text."""
+    labels = {"inbound": "Customer", "outbound": "Agent", "bot": "Fin (AI agent)"}
+    return "\n\n".join(f"{labels.get(m['direction'], m['direction'])}: {m['body']}" for m in messages)
 
 
 async def _gather_code_context(
@@ -131,11 +165,20 @@ Return a JSON object with EXACTLY this structure:
   "summary": "2-3 sentence plain-language summary of the issue",
   "likely_cause": "your best explanation of what is causing this, grounded in the code if possible",
   "draft_reply": "a draft reply to the customer — this is never sent automatically, a human reviews and sends it",
-  "kb_references": ["KB article titles or ids that are relevant, if any"]
+  "kb_references": ["KB article titles or ids that are relevant, if any"],
+  "verification_queries": [
+    {{"type": "sql or medplum or elasticsearch", "query": "the actual query, written out in full",
+      "why": "one short sentence: what running this would tell a human"}}
+  ]
 }}
 
 Never invent a file or function that is not in the code context given. If you are not grounded in the
-code, say so plainly in likely_cause instead of guessing. Return JSON only, no markdown, no explanation."""
+code, say so plainly in likely_cause instead of guessing. A verification_query must be the real,
+ready-to-run query, never a description of one — and only include one when checking real data would
+actually help confirm or rule out the theory; an empty list is correct when nothing needs checking, or
+when you have no grounded schema to write a query against. These queries are read-only and are for a
+human to run in a prod console themselves; never suggest a query that changes data. Return JSON only,
+no markdown, no explanation."""
 
     message = await client.messages.create(
         model=CLAUDE_MODEL, max_tokens=2000, messages=[{"role": "user", "content": prompt}]
@@ -147,7 +190,7 @@ code, say so plainly in likely_cause instead of guessing. Return JSON only, no m
 
 
 async def analyze_conversation(
-    conversation_id: str, github_token_encrypted: str, session_factory: async_sessionmaker
+    conversation_id: str, github_token_encrypted: str | None, session_factory: async_sessionmaker
 ) -> "SupportAnalysis":
     from app.models.support import SupportAnalysis
 
@@ -159,12 +202,17 @@ async def analyze_conversation(
         )
         existing = result.scalar_one_or_none()
         if existing and existing.analyzed_message_count == detail["message_count"]:
-            return existing  # unchanged conversation: do not spend tokens again
+            return existing  # unchanged conversation: do not spend tokens again — no GitHub needed
+
+    # Only required past this point: a cached, still-fresh analysis never needs GitHub at all.
+    if not github_token_encrypted:
+        raise PermissionError("GitHub must be connected to ground this analysis in code.")
 
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     github_token = decrypt_token(github_token_encrypted)
-    code_context = await _gather_code_context(client, detail["text"], github_token)
-    ai_result = await _run_support_analysis(client, detail["text"], code_context)
+    conversation_text = _format_conversation(detail["messages"])
+    code_context = await _gather_code_context(client, conversation_text, github_token)
+    ai_result = await _run_support_analysis(client, conversation_text, code_context)
 
     async with session_factory() as session:
         result = await session.execute(
@@ -179,6 +227,7 @@ async def analyze_conversation(
         row.likely_cause = ai_result.get("likely_cause", "")
         row.draft_reply = ai_result.get("draft_reply", "")
         row.kb_references = ai_result.get("kb_references", [])
+        row.verification_queries = ai_result.get("verification_queries", [])
         await session.commit()
         await session.refresh(row)
         return row
