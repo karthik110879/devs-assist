@@ -18,6 +18,8 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
 
+    intercom_access_token: str = ""
+
     mail_username: str = ""
     mail_password: str = ""
     mail_from: str = "noreply@devtrail.local"
